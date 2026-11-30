@@ -36,6 +36,8 @@ _CHINESE_STOPWORDS = {
 }
 _MAX_EXCERPT = 160
 _MAX_ENGLISH_WORD = 32
+# Elapsed UTC time also represents instants just outside datetime's calendar range.
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,21 +100,16 @@ def _highlight(record: Record) -> InsightHighlight:
     )
 
 
-def _chronological_key(record: Record) -> tuple[datetime, str]:
-    return record.occurred_at.astimezone(UTC), record.record_id
+def _chronological_key(record: Record) -> tuple[timedelta, str]:
+    return record.occurred_at - _UTC_EPOCH, record.record_id
 
 
-def _current_streak(active_dates: set, today) -> int:
-    if not active_dates:
-        return 0
-    latest = max(active_dates)
-    if (today - latest).days not in (0, 1):
-        return 0
+def _current_streak(active_dates: set[int], today: int) -> int:
+    cursor = today if today in active_dates else today - 1
     length = 0
-    cursor = latest
     while cursor in active_dates:
         length += 1
-        cursor -= timedelta(days=1)
+        cursor -= 1
     return length
 
 
@@ -146,16 +143,18 @@ def build_weekly_insight(
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
 
-    local_zone = timezone(-timedelta(minutes=offset_minutes))
-    now_utc = now.astimezone(UTC)
-    today = now_utc.astimezone(local_zone).date()
+    local_offset = -timedelta(minutes=offset_minutes)
+    local_zone = timezone(local_offset)
+    now_utc = now - _UTC_EPOCH
+    today_index = (now_utc + local_offset).days
+    today = _UTC_EPOCH.date() + timedelta(days=today_index)
     week_date = today - timedelta(days=today.weekday())
     week_start = datetime.combine(week_date, time.min, local_zone)
     week_end = week_start + timedelta(days=7)
-    week_start_utc = week_start.astimezone(UTC)
+    week_start_utc = week_start - _UTC_EPOCH
     previous_start_utc = week_start_utc - timedelta(days=7)
     local_midnight = datetime.combine(today, time.min, local_zone)
-    memory_cutoff = local_midnight.astimezone(UTC) - timedelta(days=7)
+    memory_cutoff = (local_midnight - _UTC_EPOCH) - timedelta(days=7)
 
     current = []
     previous_total = 0
@@ -167,10 +166,10 @@ def build_weekly_insight(
             continue
         if record.occurred_at.utcoffset() is None:
             raise TypeError("record.occurred_at must be timezone-aware")
-        instant = record.occurred_at.astimezone(UTC)
+        instant = record.occurred_at - _UTC_EPOCH
         if instant > now_utc:
             continue
-        local_day = instant.astimezone(local_zone).date()
+        local_day = (instant + local_offset).days
         all_active_dates.add(local_day)
         if instant >= week_start_utc:
             current.append(record)
@@ -205,7 +204,7 @@ def build_weekly_insight(
         previous_total=previous_total,
         delta=len(current) - previous_total,
         active_days=len(active_dates),
-        streak_days=_current_streak(all_active_dates, today),
+        streak_days=_current_streak(all_active_dates, today_index),
         kinds=kinds,
         keywords=keywords,
         highlights=highlights,

@@ -134,6 +134,40 @@ def test_positive_non_hour_offset_uses_its_local_monday() -> None:
     assert insight.previous_total == 1
 
 
+def test_extreme_future_record_is_excluded_from_empty_week() -> None:
+    future = record("9999-12-31T23:59:59-05:00", "未来记录")
+    now = datetime(2026, 12, 7, 12, tzinfo=UTC)
+
+    insight = build_weekly_insight([future], now=now, offset_minutes=0)
+
+    assert insight == build_weekly_insight([], now=now, offset_minutes=0)
+
+
+def test_extreme_past_records_remain_ordered_memories() -> None:
+    earlier = record("0001-01-01T01:00:00+14:00", "较早的记忆")
+    later = record("0001-01-01T00:00:00+12:00", "较晚的记忆")
+
+    insight = build_weekly_insight(
+        [later, earlier], now=datetime(2026, 12, 7, 12, tzinfo=UTC), offset_minutes=0
+    )
+
+    assert insight.total == insight.previous_total == insight.streak_days == 0
+    assert insight.memory is not None
+    assert insight.memory.record_id == later.record_id
+
+
+def test_first_calendar_week_can_compute_a_cutoff_before_year_one() -> None:
+    monday = record("0001-01-01T00:00:00+08:00", "本地周一")
+    insight = build_weekly_insight(
+        [monday], now=datetime(1, 1, 1, 4, tzinfo=UTC), offset_minutes=-480
+    )
+
+    assert insight.week_start == "0001-01-01T00:00:00+08:00"
+    assert insight.week_end == "0001-01-08T00:00:00+08:00"
+    assert (insight.total, insight.previous_total, insight.streak_days) == (1, 0, 1)
+    assert insight.memory is None
+
+
 @pytest.fixture
 def fall_back_records() -> tuple[Record, Record]:
     zone = ZoneInfo("America/New_York")
