@@ -11,7 +11,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import org.zhixu.app.recording.RecordingJournal
+import org.zhixu.app.recording.RecordingRecovery
 import org.robolectric.annotation.Config
 import org.zhixu.app.recording.RecordingState
 import org.zhixu.app.services
@@ -321,6 +328,72 @@ class MainActivityTest {
             assertEquals("查询草木", app.views().filterIsInstance<EditText>().single().text.toString())
             app.button("今天").performClick()
             assertEquals("尚未提交的草稿", app.views().filterIsInstance<EditText>().single().text.toString())
+        }
+    }
+
+    private fun MainActivity.assertCommittedRecording() {
+        finishReads()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        finishReads()
+        assertEquals(listOf(Kind.AUDIO), services.io.submit<List<Kind>> { services.repository.recent().map { it.kind } }.get())
+        assertTrue("Recent card shows the stored WAV", views().any { it.isClickable && it.contentDescription?.contains(".wav") == true })
+        assertTrue("Weekly count includes the same committed recording", hasText("1 条记录 · 活跃 1 天"))
+    }
+
+    @Test fun stoppedMicrophoneSegmentRefreshesWeeklyAfterBusyWriterCommits() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { lifecycle ->
+            val app = lifecycle.get()
+            app.finishReads()
+            val release = CountDownLatch(1)
+            app.services.io.execute { check(release.await(15, TimeUnit.SECONDS)) }
+            try {
+                val session = app.services.journal.begin { segment -> app.services.io.execute { app.services.ingest(segment) } }
+                app.services.recordingState = RecordingState.Running(session.id, session.startedAt)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+                session.append(byteArrayOf(1, 2, 3, 4))
+                session.stop()
+                app.services.recordingState = RecordingState.Idle
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+                app.services.weeklyReads.submit {}.get(3, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(app.hasText("0 条记录 · 活跃 0 天"))
+            } finally { release.countDown() }
+            app.assertCommittedRecording()
+        }
+    }
+
+    // Pause startup before the real journal scan to give the independent weekly reader a turn.
+    @Implements(RecordingJournal::class, isInAndroidSdk = false)
+    class PausedRecovery {
+        @RealObject private lateinit var journal: RecordingJournal
+        @Implementation fun recover(): RecordingRecovery {
+            entered.countDown()
+            check(release.await(15, TimeUnit.SECONDS))
+            return Shadow.directlyOn(journal, RecordingJournal::class.java, "recover")
+        }
+        companion object {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+        }
+    }
+
+    @Test
+    @Config(shadows = [PausedRecovery::class], instrumentedPackages = ["org.zhixu.app.recording"])
+    fun coldStartRecoveryRefreshesWeeklyAfterFirstRead() {
+        val context = RuntimeEnvironment.getApplication()
+        val journal = RecordingJournal(File(context.filesDir, "recordings"))
+        val session = journal.begin()
+        session.append(byteArrayOf(1, 2, 3, 4))
+        session.stop()
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { lifecycle ->
+            val app = lifecycle.get()
+            try {
+                assertTrue("Startup recovery is waiting on the write thread", PausedRecovery.entered.await(3, TimeUnit.SECONDS))
+                app.services.weeklyReads.submit {}.get(3, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(app.hasText("0 条记录 · 活跃 0 天"))
+            } finally { PausedRecovery.release.countDown() }
+            app.assertCommittedRecording()
         }
     }
 

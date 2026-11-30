@@ -59,7 +59,7 @@ go -C apps/desktop test ./...
 ./apps/android/gradlew -p apps/android testDebugUnitTest lintDebug assembleDebug
 ```
 
-安装 Playwright Chromium 后，可追加运行真实浏览器回归：
+真实浏览器回归需要 Node.js 20 或更高版本、Node 可加载的 `playwright` 包和本机 Chrome。若使用 Playwright 下载的 Chromium，请将 `CHROME_PATH` 设为该浏览器的可执行文件路径。
 
 ```bash
 node tests/web/workbench-browser.cjs

@@ -71,11 +71,13 @@ open class MainActivity : Activity() {
     private var importManifest: ModelManifest? = null
     private var displayedRecordingState: RecordingState? = null
     private var displayedRecordingIssue: String? = null
+    private var displayedRecordingCommitCount = 0L
     private val statusRefresh = object : Runnable {
         override fun run() {
             refreshRecording()
             val local = currentInstant().atZone(ZoneId.systemDefault())
-            if (local.toLocalDate() != displayedDate || local.offset != displayedOffset) refresh()
+            if (local.toLocalDate() != displayedDate || local.offset != displayedOffset ||
+                services.recordingCommitCount != displayedRecordingCommitCount) refresh()
             handler.postDelayed(this, 1000)
         }
     }
@@ -461,6 +463,7 @@ open class MainActivity : Activity() {
 
     private fun refresh() {
         val version = ++readVersion
+        displayedRecordingCommitCount = services.recordingCommitCount
         val now = currentInstant()
         val zone = ZoneId.systemDefault()
         displayedOffset = zone.rules.getOffset(now)
@@ -695,8 +698,6 @@ open class MainActivity : Activity() {
         val issue = services.recordingIssue
         if (state == displayedRecordingState && issue == displayedRecordingIssue) return
         displayedRecordingIssue = issue
-        if ((displayedRecordingState is RecordingState.Running || displayedRecordingState == RecordingState.Stopping) &&
-            (state == RecordingState.Idle || state is RecordingState.Interrupted)) refresh()
         displayedRecordingState = state
         recordingButton.isEnabled = state != RecordingState.Stopping
         val active = state is RecordingState.Running || state == RecordingState.Starting

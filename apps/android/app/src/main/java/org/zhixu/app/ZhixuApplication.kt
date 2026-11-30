@@ -53,6 +53,9 @@ class AppServices(private val context: Context) {
 
     @Volatile var recordingState: RecordingState = RecordingState.Idle
     @Volatile var recordingIssue: String? = null
+    // Only the workspace's serial writer advances this after a successful Room commit.
+    @Volatile internal var recordingCommitCount = 0L
+        private set
     private val recovery = io.submit {
         try {
             val value = journal.recover()
@@ -75,6 +78,7 @@ class AppServices(private val context: Context) {
                 attachments = listOf(AttachmentInput(segment.file.name, "audio/wav") { segment.file.inputStream() }),
                 processing = listOf(ProcessingRequest("transcript")),
             ))
+            recordingCommitCount++
             val asset = repository.get(id).assets.single()
             assets.verify(asset)
             segment.file.delete()

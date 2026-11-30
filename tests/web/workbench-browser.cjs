@@ -98,6 +98,139 @@ test("oversize recovery keeps editable drafts through switches, reload and indep
   assert.equal(await switchDraft.isVisible(), false);
 });
 
+for (const saveFirst of ["submitted", "edited"]) {
+  test("failed in-flight note and new typing both recover; save " + saveFirst + " first", async (page) => {
+    await launch(page);
+    const first = "提交原文 A " + saveFirst, next = "继续写 B " + saveFirst;
+    const note = page.locator("#note"), switchDraft = page.locator("#switch-draft");
+    const entered = gate(), release = gate();
+    await page.route("**/api/imports", async (route) => {
+      entered.open(); await release.wait; await route.fulfill({ status: 503, json: {} });
+    });
+    await note.fill(first);
+    await page.locator("#save-note").click();
+    await entered.wait;
+    try {
+      await note.fill(next);
+      assert.ok(await page.evaluate(([a, b]) => {
+        const values = Object.values(sessionStorage);
+        return values.includes(a) && values.includes(b);
+      }, [first, next]), "both texts survive a reload before the reply arrives");
+    } finally { release.open(); }
+    await page.waitForFunction(() => document.querySelector("#notice").dataset.state === "error");
+    assert.equal(await note.inputValue(), next);
+    assert.ok(await switchDraft.isVisible(), "submitted original is independently accessible");
+    await page.unroute("**/api/imports");
+    await page.reload(); await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
+    assert.equal(await note.inputValue(), next);
+    await switchDraft.click(); assert.equal(await note.inputValue(), first);
+    if (saveFirst === "edited") await switchDraft.click();
+    const order = saveFirst === "submitted" ? [first, next] : [next, first];
+    for (const body of order) {
+      assert.equal(await note.inputValue(), body);
+      const response = page.waitForResponse((r) => r.url() === base + "/api/imports");
+      await page.locator("#save-note").click();
+      const receipt = await (await response).json();
+      const citation = await page.request.get(base + "/api/citations/" + receipt.record_id + "/1", {
+        headers: { Authorization: "Bearer " + token },
+      });
+      assert.equal((await citation.json()).body, body);
+      await page.waitForFunction(() => document.querySelector("#notice").dataset.state === "success");
+      await page.reload(); await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
+    }
+    assert.equal(await note.inputValue(), "");
+    assert.equal(await switchDraft.isVisible(), false);
+  });
+}
+
+test("confirmed in-flight note clears only its submitted draft", async (page) => {
+  await launch(page);
+  const note = page.locator("#note");
+  const entered = gate(), release = gate();
+  await page.route("**/api/imports", async (route) => {
+    entered.open(); await release.wait; await route.continue();
+  });
+  await note.fill("确认提交原文");
+  const response = page.waitForResponse((r) => r.url() === base + "/api/imports");
+  await page.locator("#save-note").click();
+  await entered.wait;
+  try { await note.fill("回执到达前的新草稿"); } finally { release.open(); }
+  const receipt = await (await response).json();
+  const citation = await page.request.get(base + "/api/citations/" + receipt.record_id + "/1", {
+    headers: { Authorization: "Bearer " + token },
+  });
+  assert.equal((await citation.json()).body, "确认提交原文");
+  await page.waitForFunction(() => document.querySelector("#notice").dataset.state === "success");
+  await page.reload(); await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
+  assert.equal(await note.inputValue(), "回执到达前的新草稿");
+  assert.equal(await page.locator("#switch-draft").isVisible(), false);
+});
+
+for (const kind of ["note", "file"]) {
+  test(kind + " retains its input until a confirmed import receipt", async (page) => {
+    await launch(page);
+    const text = "回执验证", name = "回执验证.txt";
+    const isNote = kind === "note";
+    const submit = isNote ? page.locator("#save-note") : page.locator('#import-file [type="submit"]');
+    if (isNote) await page.locator("#note").fill(text);
+    else await page.locator("#file").setInputFiles(file(name, text));
+    const valid = { task_type: "import", status: "succeeded", record_id: "11111111-1111-4111-8111-111111111111" };
+    for (const response of [
+      { status: 202, json: valid }, { status: 201, json: { ...valid, status: "queued" } },
+      { status: 201, json: { ...valid, record_id: undefined } },
+      { status: 201, json: { ...valid, record_id: "invalid" } },
+      { status: 201, json: { ...valid, task_type: "parse" } },
+      { status: 201, contentType: "application/json", body: "{" },
+    ]) {
+      await page.route("**/api/imports", (route) => route.fulfill(response), { times: 1 });
+      const received = page.waitForResponse((r) => r.url() === base + "/api/imports");
+      await submit.click(); await received;
+      await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
+      assert.equal(await page.locator("#notice").getAttribute("data-state"), "error");
+      assert.match(await page.locator("#notice").innerText(), /未确认/);
+      assert.equal(isNote ? await page.locator("#note").inputValue() : await page.locator("#file-label").innerText(), isNote ? text : name);
+    }
+    const received = page.waitForResponse((r) => r.url() === base + "/api/imports");
+    await submit.click(); assert.equal((await received).status(), 201);
+    await page.waitForFunction(() => document.querySelector("#notice").dataset.state === "success");
+    if (isNote) assert.equal(await page.locator("#note").inputValue(), "");
+    else assert.equal(await page.locator("#selected-file").isVisible(), false);
+  });
+}
+
+test("date and weekly insight follow midnight, resume and offset changes exactly once", async (page) => {
+  const offsets = [];
+  await page.route("**/api/insights/weekly?*", async (route) => {
+    offsets.push(new URL(route.request().url()).searchParams.get("offset_minutes"));
+    await route.fulfill({ json: {
+      week_start: "2026-11-30T00:00:00-05:00", week_end: "2026-12-07T00:00:00-05:00",
+      total: 0, previous_total: 0, delta: 0, active_days: 0, streak_days: 0,
+      kinds: {}, keywords: [], highlights: [], memory: null, prompt: "合成周报 " + offsets.length,
+    } });
+  });
+  await page.clock.install({ time: new Date("2026-11-30T04:59:35Z") });
+  await launch(page);
+  const date = page.locator("#today-date");
+  const review = page.locator("#weekly-insight");
+  const rendered = (n) => page.waitForFunction((i) => document.querySelector("#weekly-insight").textContent.includes("合成周报 " + i), n);
+  await rendered(1); assert.equal(await date.getAttribute("datetime"), "2026-11-29");
+  await page.clock.fastForward(60000);
+  assert.equal(await date.getAttribute("datetime"), "2026-11-30", "foreground midnight updates the home date");
+  await rendered(2);
+  await page.clock.setSystemTime(new Date("2027-03-14T06:58:00Z"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await rendered(3); assert.equal(await date.getAttribute("datetime"), "2027-03-14");
+  // Jump across New York's spring-forward on the same calendar date, without firing the timer.
+  await page.clock.setSystemTime(new Date("2027-03-14T07:01:00Z"));
+  await page.locator('nav a[href="#review"]').click();
+  await rendered(4); assert.ok(await review.isVisible());
+  await page.locator('nav a[href="#today"]').click();
+  await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await page.clock.fastForward(120000);
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(offsets, ["300", "300", "300", "240"]);
+});
+
 test("failure diagnostics redact an intentionally failed launcher navigation before stderr", async (page) => {
   await page.route("**/log-probe", (route) => route.abort("failed"));
   const failing = base + "/log-probe#session=" + token;

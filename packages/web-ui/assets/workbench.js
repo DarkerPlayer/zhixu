@@ -35,10 +35,14 @@ const downloadOwners = new WeakMap();
 let visibleCount = PAGE_SIZE;
 let detailRequest = 0;
 let refreshRequest = 0;
+let weekRequest = 0;
+let weekContext = "";
+let calendarTimer;
 let selectedFile = null;
 let saving = false;
 let draftKey = "";
 let editingDraftKey = "";
+let submittedDraftKey = "";
 const draftTexts = new Map();
 let exportCooldown = false;
 const EXPORT_COOLDOWN_MS = 5000;
@@ -118,6 +122,15 @@ async function api(path, options = {}) {
   return response.json();
 }
 
+async function confirmImport(options) {
+  const response = await authorizedFetch("/api/imports", options);
+  if (response.status !== 201) return false;
+  const receipt = await response.json().catch(() => null);
+  return receipt?.task_type === "import" && receipt.status === "succeeded" &&
+    typeof receipt.record_id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(receipt.record_id);
+}
+
 function downloadFilename(response, fallback) {
   const header = response.headers.get("Content-Disposition") || "";
   const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
@@ -174,6 +187,7 @@ function downloadLink(record) {
 }
 
 function navigate(next, push = true, moveFocus = true) {
+  void refreshWeek();
   if (!Object.hasOwn(viewNames, next)) next = "today";
   if (next !== view) {
     viewScroll[view] = window.scrollY;
@@ -266,17 +280,26 @@ function storeDraft(key, value) {
 
 function persistDraft() {
   if (!editingDraftKey) return;
-  storeDraft(editingDraftKey, $("note").value);
+  const value = $("note").value;
+  // Keep the submitted key frozen while subsequent edits get their own recovery slot.
+  if (editingDraftKey === submittedDraftKey && value !== draftTexts.get(submittedDraftKey)) {
+    selectDraftKey(draftKey + "-recovery-" + crypto.randomUUID());
+  }
+  storeDraft(editingDraftKey, value);
   showDraftSwitch();
 }
 
-function activateDraft(key) {
+function selectDraftKey(key) {
   editingDraftKey = key;
-  $("note").value = draftTexts.get(key) || "";
   try {
     if (key === draftKey) sessionStorage.removeItem(draftKey + "-selected");
     else sessionStorage.setItem(draftKey + "-selected", key);
   } catch { /* The drafts remain available in this open window. */ }
+}
+
+function activateDraft(key) {
+  selectDraftKey(key);
+  $("note").value = draftTexts.get(key) || "";
   updateComposer();
   showDraftSwitch();
 }
@@ -386,20 +409,28 @@ async function save(event) {
   const file = selectedFile;
   const payload = new FormData();
   if (isFile) payload.append("file", file, file.name);
+  else {
+    submittedDraftKey = editingDraftKey;
+    storeDraft(submittedDraftKey, originalText);
+  }
   saving = true;
   const controls = Array.from(composer.querySelectorAll("button, input[type=file]"));
   controls.forEach((control) => { control.disabled = true; });
   showNotice(isFile ? "正在保存原件…" : "正在保存笔记…");
   try {
-    await api("/api/imports", isFile ? { method: "POST", body: payload } : {
+    const confirmed = await confirmImport(isFile ? { method: "POST", body: payload } : {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: originalText }),
     });
+    if (!confirmed) {
+      showNotice("本机未确认入库。输入已保留，可先检查最近资料。", "error");
+      return;
+    }
     if (isFile && selectedFile === file) chooseFile(null);
-    if (!isFile && $("note").value === originalText) {
-      $("note").value = "";
-      persistDraft();
-      activateDraft(draftTexts.keys().next().value || draftKey);
+    if (!isFile) {
+      storeDraft(submittedDraftKey, "");
+      if (editingDraftKey === submittedDraftKey) activateDraft(draftTexts.keys().next().value || draftKey);
+      else showDraftSwitch();
     }
     const noteMessage = $("note").value && $("note").value !== originalText
       ? "笔记已保存到本机，编辑区中的草稿仍可继续保存。" : "笔记已保存到本机。";
@@ -409,6 +440,7 @@ async function save(event) {
   } catch (error) {
     showNotice("保存失败。 " + error.message, "error");
   } finally {
+    submittedDraftKey = "";
     saving = false;
     controls.forEach((control) => { control.disabled = false; });
     $("command-list").querySelector("[data-pick-file]")?.removeAttribute("disabled");
@@ -742,7 +774,6 @@ function renderJobs(rows, error) {
 async function refresh() {
   const request = ++refreshRequest;
   const current = () => request === refreshRequest;
-  const offset = new URLSearchParams({ offset_minutes: String(new Date().getTimezoneOffset()) });
   await Promise.allSettled([
     api("/api/records").then((rows) => {
       if (!current()) return;
@@ -760,8 +791,7 @@ async function refresh() {
     }),
     api("/api/jobs").then((rows) => { if (current()) renderJobs(rows); })
       .catch((error) => { if (current()) renderJobs([], error); }),
-    api("/api/insights/weekly?" + offset).then((data) => { if (current()) renderWeek(data); })
-      .catch((error) => { if (current()) renderWeekError(error); }),
+    refreshWeek(true),
   ]);
 }
 
@@ -853,16 +883,45 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-function updateCalendar() {
-  const now = new Date();
+function localDay(now) {
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+}
+
+function updateCalendar(now, day) {
   const hour = now.getHours();
   $("today-date").textContent = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" }).format(now);
-  $("today-date").dateTime = [now.getFullYear(), String(now.getMonth()+1).padStart(2,"0"), String(now.getDate()).padStart(2,"0")].join("-");
+  $("today-date").dateTime = day;
   $("today-heading").textContent = hour < 6 ? "夜深了。" : hour < 11 ? "早上好。" : hour < 14 ? "中午好。" : hour < 18 ? "下午好。" : "晚上好。";
 }
 
+async function refreshWeek(force = false) {
+  const now = new Date();
+  const day = localDay(now);
+  const offset = now.getTimezoneOffset();
+  const context = day + "/" + offset;
+  // The initial full refresh follows the session handshake.
+  if (!force && (!weekContext || context === weekContext)) return;
+  weekContext = context;
+  updateCalendar(now, day);
+  const request = ++weekRequest;
+  try {
+    const data = await api("/api/insights/weekly?" + new URLSearchParams({ offset_minutes: String(offset) }));
+    if (request === weekRequest) renderWeek(data);
+  } catch (error) {
+    if (request === weekRequest) renderWeekError(error);
+  }
+}
+
+function watchCalendar() {
+  clearTimeout(calendarTimer);
+  if (document.hidden) return;
+  void refreshWeek();
+  calendarTimer = setTimeout(watchCalendar, 60000 - Date.now() % 60000);
+}
+
 async function initialize() {
-  updateCalendar();
+  const now = new Date();
+  updateCalendar(now, localDay(now));
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   $("command-shortcut").textContent = shortcut + " K";
   $("save-note").title = shortcut + " + Enter 保存";
@@ -895,6 +954,10 @@ async function initialize() {
   $("import-file").querySelector('[type="submit"]').disabled = false;
   navigate(location.hash.slice(1), false, false);
   window.addEventListener("popstate", () => navigate(location.hash.slice(1), false));
+  document.addEventListener("visibilitychange", watchCalendar);
+  window.addEventListener("pageshow", watchCalendar);
+  window.addEventListener("focus", watchCalendar);
+  watchCalendar();
   await refresh();
 }
 $("export-form").addEventListener("formdata", (event) => {
