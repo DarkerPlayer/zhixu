@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
+const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright");
 
@@ -53,6 +54,64 @@ test("delayed launcher handshake preserves stored and browser-restored drafts", 
   await page.reload();
   await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
   assert.equal(await note.inputValue(), combined);
+});
+
+test("oversize recovery keeps editable drafts through switches, reload and independent saves", async (page) => {
+  await launch(page);
+  const first = "A".repeat(524288), second = "B".repeat(524288);
+  const note = page.locator("#note");
+  await note.fill(first);
+  const entered = gate(), release = gate();
+  await page.route("**/session", async (route) => {
+    entered.open(); await release.wait; await route.continue();
+  });
+  await page.goto(base + "/?recover#session=" + token);
+  await entered.wait;
+  await note.evaluate((node, value) => { node.value = value; }, second);
+  release.open();
+  await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
+  const switchDraft = page.getByRole("button", { name: "切换另一份草稿" });
+  assert.ok(await switchDraft.isVisible(), "independent recovery draft is reachable");
+  assert.ok((await note.inputValue()) === first);
+  const edited = first + "edited";
+  await note.fill(edited);
+  await switchDraft.click();
+  assert.ok((await note.inputValue()) === second);
+  await page.reload(); await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
+  assert.ok((await note.inputValue()) === second);
+  await switchDraft.click();
+  assert.ok((await note.inputValue()) === edited);
+  for (const text of [edited, second]) {
+    if (await note.inputValue() !== text) await switchDraft.click();
+    const response = page.waitForResponse((r) => r.url() === base + "/api/imports");
+    await page.locator("#save-note").click();
+    const saved = await response; assert.equal(saved.status(), 201);
+    const receipt = await saved.json();
+    const readback = await page.request.get(base + "/api/citations/" + receipt.record_id + "/1", {
+      headers: { Authorization: "Bearer " + token },
+    });
+    assert.ok((await readback.json()).body === text, "saved body is complete and unmodified");
+    await page.waitForFunction(() => document.querySelector("#notice").dataset.state === "success");
+  }
+  await page.reload(); await page.waitForFunction(() => !document.querySelector("#save-note").disabled);
+  assert.equal(await note.inputValue(), "");
+  assert.equal(await switchDraft.isVisible(), false);
+});
+
+test("failure diagnostics redact an intentionally failed launcher navigation before stderr", async (page) => {
+  await page.route("**/log-probe", (route) => route.abort("failed"));
+  const failing = base + "/log-probe#session=" + token;
+  let navigationError;
+  try { await page.goto(failing); } catch (error) { navigationError = error; }
+  assert.ok(navigationError?.message.includes(token), "the native error contains the test credential");
+  const output = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => { output.push(String(chunk)); return true; };
+  try { reportFailure("FAIL diagnostic fixture", navigationError); }
+  finally { process.stderr.write = originalWrite; }
+  const printed = output.join("");
+  assert.ok(printed.includes("FAIL diagnostic fixture") && printed.includes("log-probe"));
+  assert.ok(printed.includes("[REDACTED]") && !printed.includes(token), "stderr must redact the current session token");
 });
 
 test("pending import protects file A against palette, picker and drop; failed A retries", async (page) => {
@@ -141,6 +200,36 @@ test("late original download for A cannot write into open record B", async (page
   assert.equal(await page.locator("#detail-download-status").textContent(), "");
 });
 
+test("double click and palette share the native export gate, then a new export is possible", async (page) => {
+  await launch(page);
+  const context = page.context();
+  const entered = gate(), release = gate();
+  let posts = 0;
+  await context.route("**/api/export", async (route) => {
+    if (route.request().method() === "POST") posts++;
+    entered.open(); await release.wait; await route.continue();
+  });
+  const firstResponse = context.waitForEvent("response", (r) => r.url() === base + "/api/export");
+  try {
+    await page.locator("#export").dblclick();
+    await entered.wait;
+    await page.keyboard.press("Control+k");
+    const command = page.getByRole("button", { name: "导出工作空间" });
+    const blocked = await command.isDisabled();
+    if (!blocked) await command.click();
+    assert.equal(posts, 1, "only one native ZIP request before response");
+    assert.ok(blocked, "palette blocks export during the same activation");
+  } finally { release.open(); }
+  assert.equal((await firstResponse).status(), 200);
+  await page.waitForFunction(() => document.querySelector("#export").getAttribute("aria-disabled") !== "true");
+  const next = context.waitForEvent("request", (r) => r.url() === base + "/api/export");
+  const response = context.waitForEvent("response", (r) => r.url() === base + "/api/export");
+  await page.getByRole("button", { name: "导出工作空间" }).click();
+  assert.equal((await next).method(), "POST");
+  assert.equal((await response).status(), 200);
+  assert.equal(posts, 2, "a later intentional export is accepted");
+});
+
 test("large protected ZIP goes directly to the native browser download", async (page) => {
   for (let i = 0; i < 5; i++) {
     const saved = await page.request.post(base + "/api/imports", {
@@ -190,10 +279,20 @@ test("large protected ZIP goes directly to the native browser download", async (
   } finally { await zip.close(); }
 });
 
+function redact(message) {
+  const safe = token ? String(message).replaceAll(token, "[REDACTED]") : String(message);
+  return safe.replace(/([#?&]session=)[^\s&"'<>)]*/gi, "$1[REDACTED]");
+}
+
+function reportFailure(label, error) {
+  console.error(redact(label + " " + error.message));
+}
+
 async function main() {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "zhixu-browser-"));
   const ready = path.join(temp, "ready.json");
-  const server = spawn(python, [path.join(root, "apps/desktop/local_app.py"), "--workspace", path.join(temp, "workspace"), "--ready-file", ready, "--watch-stdin"], { stdio: ["pipe", "ignore", "inherit"] });
+  const server = spawn(python, [path.join(root, "apps/desktop/local_app.py"), "--workspace", path.join(temp, "workspace"), "--ready-file", ready, "--watch-stdin"], { stdio: ["pipe", "ignore", "pipe"] });
+  createInterface({ input: server.stderr }).on("line", (line) => console.error(redact(line)));
   const stopped = once(server, "exit");
   try {
     const deadline = Date.now() + 10000;
@@ -211,7 +310,7 @@ async function main() {
         timeout = setTimeout(() => reject(new Error("browser case timed out")), 30000);
       });
       try { await Promise.race([run(page), limit]); console.log("PASS", name); }
-      catch (error) { process.exitCode = 1; console.error("FAIL", name, error.message); }
+      catch (error) { process.exitCode = 1; reportFailure("FAIL " + name, error); }
       finally { clearTimeout(timeout); await context.close(); }
     }
   } finally {
@@ -220,4 +319,4 @@ async function main() {
     await fs.rm(temp, { recursive: true, force: true });
   }
 }
-main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+main().catch((error) => { reportFailure("FAIL", error); process.exitCode = 1; });

@@ -78,6 +78,8 @@ textarea::placeholder, input::placeholder { opacity: 1; color: var(--faint); }
 .primary:hover { background: var(--accent-hover); }
 .meta, .result-meta, .result-status, .pending { color: var(--muted); font-size: .85rem; }
 .file-row { display: flex; gap: .45rem; align-items: center; padding: .65rem .6rem; margin-top: .85rem; border-radius: .7rem; background: var(--inset); flex-wrap: wrap; }
+#draft-info { flex: 1; color: var(--muted); font-size: .85rem; }
+#export[aria-disabled="true"] { opacity: .7; cursor: wait; }
 #file-label { flex: 1; min-width: 4rem; overflow-wrap: anywhere; font-size: .85rem; }
 #notice:not(:empty), #session-status:not(:empty), .noscript { padding: .65rem .8rem; margin-top: .7rem; background: var(--tint); border-radius: .65rem; color: var(--accent); font-size: .85rem; }
 #notice[data-state="error"], #session-status:not(:empty) { color: var(--danger); background: var(--surface); border: 1px solid currentColor; }

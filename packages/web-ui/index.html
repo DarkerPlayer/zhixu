@@ -79,6 +79,10 @@
                 <input type="file" id="file" name="file" hidden>
                 <div id="selected-file" class="file-row" hidden><span id="file-label"></span><button type="button" data-action="remove-file" class="quiet">移除</button><button type="submit" class="outline" disabled>导入原件</button></div>
               </form>
+              <div id="draft-recovery" class="file-row" hidden>
+                <span id="draft-info"></span>
+                <button id="switch-draft" type="button" class="outline" aria-describedby="draft-info">切换另一份草稿</button>
+              </div>
               <p id="notice" role="status" aria-live="polite"></p>
               <div class="drop-hint" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg>松开以选择文件</div>
             </section>

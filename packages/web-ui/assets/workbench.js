@@ -38,6 +38,10 @@ let refreshRequest = 0;
 let selectedFile = null;
 let saving = false;
 let draftKey = "";
+let editingDraftKey = "";
+const draftTexts = new Map();
+let exportCooldown = false;
+const EXPORT_COOLDOWN_MS = 5000;
 let returnFocus = null;
 
 function element(tag, text, className) {
@@ -245,13 +249,79 @@ function updateComposer() {
   sizeNote();
 }
 
-function persistDraft() {
-  if (!draftKey) return;
+function showDraftSwitch() {
+  const others = draftTexts.size - Number(draftTexts.has(editingDraftKey));
+  $("draft-recovery").hidden = others === 0;
+  $("draft-info").textContent = others ? "另有 " + others + " 份草稿待保存" : "";
+}
+
+function storeDraft(key, value) {
+  if (value) draftTexts.set(key, value);
+  else draftTexts.delete(key);
   try {
-    if ($("note").value) sessionStorage.setItem(draftKey, $("note").value);
-    else sessionStorage.removeItem(draftKey);
+    if (value) sessionStorage.setItem(key, value);
+    else sessionStorage.removeItem(key);
   } catch { showNotice("此窗口无法暂存草稿，请在关闭前保存笔记。", "error"); }
 }
+
+function persistDraft() {
+  if (!editingDraftKey) return;
+  storeDraft(editingDraftKey, $("note").value);
+  showDraftSwitch();
+}
+
+function activateDraft(key) {
+  editingDraftKey = key;
+  $("note").value = draftTexts.get(key) || "";
+  try {
+    if (key === draftKey) sessionStorage.removeItem(draftKey + "-selected");
+    else sessionStorage.setItem(draftKey + "-selected", key);
+  } catch { /* The drafts remain available in this open window. */ }
+  updateComposer();
+  showDraftSwitch();
+}
+
+function restoreDrafts() {
+  const note = $("note");
+  const browserText = note.value;
+  const prefix = draftKey + "-recovery-";
+  const primary = readSession(draftKey);
+  if (primary) draftTexts.set(draftKey, primary);
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith(prefix)) continue;
+      const text = readSession(key);
+      if (text) draftTexts.set(key, text);
+    }
+  } catch { /* Storage may be unavailable in a restricted browser. */ }
+  const selected = readSession(draftKey + "-selected");
+  const current = draftTexts.has(selected) ? selected : draftTexts.keys().next().value || draftKey;
+  const saved = draftTexts.get(current);
+  if (saved) showNotice("已恢复此窗口的草稿。");
+  if (browserText && !Array.from(draftTexts.values()).includes(browserText)) {
+    const merged = saved ? saved + "\n\n" + browserText : browserText;
+    // The desktop endpoint limits the encoded JSON body as well as the note length.
+    if (!saved || (merged.length <= note.maxLength &&
+        new Blob([JSON.stringify({ text: merged })]).size <= 2 * 1024 * 1024)) {
+      if (saved) showNotice("已恢复暂存草稿，并保留窗口中的输入。");
+      storeDraft(current, merged);
+    } else {
+      showNotice("两份草稿已分别恢复，可切换查看和保存。");
+      storeDraft(prefix + crypto.randomUUID(), browserText);
+    }
+  }
+  activateDraft(current);
+}
+
+$("switch-draft").addEventListener("click", () => {
+  if (saving) return;
+  persistDraft();
+  const keys = Array.from(draftTexts.keys());
+  if (!keys.length) return;
+  const next = keys[(keys.indexOf(editingDraftKey) + 1) % keys.length];
+  activateDraft(next);
+  $("note").focus();
+});
 
 function chooseFile(file) {
   selectedFile = file;
@@ -328,10 +398,12 @@ async function save(event) {
     if (isFile && selectedFile === file) chooseFile(null);
     if (!isFile && $("note").value === originalText) {
       $("note").value = "";
-      updateComposer();
       persistDraft();
+      activateDraft(draftTexts.keys().next().value || draftKey);
     }
-    showNotice(isFile ? "原件已保存到本机。" : "笔记已保存到本机。", "success");
+    const noteMessage = $("note").value && $("note").value !== originalText
+      ? "笔记已保存到本机，编辑区中的草稿仍可继续保存。" : "笔记已保存到本机。";
+    showNotice(isFile ? "原件已保存到本机。" : noteMessage, "success");
     void refresh();
     if (query) scheduleSearch(true);
   } catch (error) {
@@ -698,7 +770,7 @@ const commands = [
   { label: "导入文件", icon: "clip", run: pickFile },
   { label: "搜索资料库", icon: "search", run: focusSearch },
   { label: "打开本周周报", icon: "review", run: () => navigate("review") },
-  { label: "导出工作空间", icon: "download", run: () => $("export").click() },
+  { label: "导出工作空间", icon: "download", run: requestExport },
 ];
 
 function commandButtons() {
@@ -711,6 +783,9 @@ function commandButtons() {
     if (command.run === pickFile) {
       action.dataset.pickFile = "";
       action.disabled = saving;
+    } else if (command.run === requestExport) {
+      action.dataset.exportCommand = "";
+      action.disabled = exportCooldown;
     }
     action.append(icon("chevron"));
     return action;
@@ -814,20 +889,10 @@ async function initialize() {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(session));
     draftKey = "zhixuDraft-" + Array.from(new Uint8Array(digest), (part) => part.toString(16).padStart(2, "0")).join("");
   } else draftKey = "zhixuDraft-offline";
-  const draft = readSession(draftKey);
-  const note = $("note");
-  if (draft && note.value && draft !== note.value) {
-    note.value = draft + "\n\n" + note.value;
-    showNotice("已恢复暂存草稿，并保留窗口中的输入。");
-    persistDraft();
-  } else if (draft) {
-    note.value = draft;
-    showNotice("已恢复此窗口的草稿。");
-  } else if (note.value) persistDraft();
-  note.readOnly = false;
+  restoreDrafts();
+  $("note").readOnly = false;
   $("save-note").disabled = false;
   $("import-file").querySelector('[type="submit"]').disabled = false;
-  updateComposer();
   navigate(location.hash.slice(1), false, false);
   window.addEventListener("popstate", () => navigate(location.hash.slice(1), false));
   await refresh();
@@ -835,8 +900,16 @@ async function initialize() {
 $("export-form").addEventListener("formdata", (event) => {
   event.formData.set("session", session);
 });
-$("export").addEventListener("click", (event) => {
-  event.preventDefault();
+function setExportCooldown(active) {
+  exportCooldown = active;
+  if (active) $("export").setAttribute("aria-disabled", "true");
+  else $("export").removeAttribute("aria-disabled");
+  const command = $("command-list").querySelector("[data-export-command]");
+  if (command) command.disabled = active;
+}
+
+function requestExport() {
+  if (exportCooldown) return;
   const status = $("download-status");
   downloadOwners.delete(status);
   clearTimeout(downloadNoticeTimer);
@@ -844,8 +917,22 @@ $("export").addEventListener("click", (event) => {
     status.textContent = "请从桌面启动器重新打开工作台以导出资料。";
     return;
   }
-  $("export-form").requestSubmit();
-  status.textContent = "已提交导出请求，可在浏览器下载列表查看进度。";
+  // Native attachment navigations have no completion event in the source document.
+  setExportCooldown(true);
+  try {
+    $("export-form").requestSubmit();
+  } catch {
+    setExportCooldown(false);
+    status.textContent = "浏览器未能提交导出请求，请重试。";
+    return;
+  }
+  setTimeout(() => setExportCooldown(false), EXPORT_COOLDOWN_MS);
+  status.textContent = "已提交导出请求，请在浏览器下载列表查看进度。5 秒后可再次发起。";
   downloadNoticeTimer = setTimeout(() => { status.textContent = ""; }, 6000);
+}
+
+$("export").addEventListener("click", (event) => {
+  event.preventDefault();
+  requestExport();
 });
 void initialize();
