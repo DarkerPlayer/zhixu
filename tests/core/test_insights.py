@@ -84,6 +84,21 @@ def test_week_boundary_counts_local_time_and_previous_week() -> None:
     assert insight.highlights[0].kind == "audio"
 
 
+def test_positive_non_hour_offset_uses_its_local_monday() -> None:
+    insight = build_weekly_insight(
+        [
+            record("2026-11-30T05:29:59+00:00", "前一周"),
+            record("2026-11-30T05:30:00+00:00", "本周"),
+        ],
+        now=datetime(2026, 12, 6, 12, tzinfo=UTC),
+        offset_minutes=330,
+    )
+
+    assert insight.week_start == "2026-11-30T00:00:00-05:30"
+    assert insight.total == 1
+    assert insight.previous_total == 1
+
+
 def test_current_streak_allows_yesterday_but_not_an_older_gap() -> None:
     now = datetime(2026, 12, 6, 12, tzinfo=UTC)
     active = [
@@ -95,6 +110,20 @@ def test_current_streak_allows_yesterday_but_not_an_older_gap() -> None:
 
     assert build_weekly_insight(active, now=now, offset_minutes=0).streak_days == 3
     assert build_weekly_insight(stale, now=now, offset_minutes=0).streak_days == 0
+
+
+def test_current_streak_continues_across_week_boundary() -> None:
+    insight = build_weekly_insight(
+        [
+            record("2026-12-06T10:00:00+00:00", "星期日"),
+            record("2026-12-07T10:00:00+00:00", "星期一"),
+        ],
+        now=datetime(2026, 12, 7, 12, tzinfo=UTC),
+        offset_minutes=0,
+    )
+
+    assert insight.total == 1
+    assert insight.streak_days == 2
 
 
 def test_memory_is_stable_for_local_day_and_excerpt_is_bounded() -> None:

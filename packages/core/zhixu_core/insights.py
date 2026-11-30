@@ -153,6 +153,7 @@ def build_weekly_insight(
     kind_counts: Counter[str] = Counter(record.kind.value for record in current)
     kinds = {kind.value: kind_counts[kind.value] for kind in RecordKind}
     active_dates = {record.occurred_at.astimezone(local_zone).date() for record in current}
+    all_active_dates = {record.occurred_at.astimezone(local_zone).date() for record in saved}
     counts = Counter(token for record in current for token in _keyword_tokens(record))
     keywords = tuple(
         InsightKeyword(text, count)
@@ -180,7 +181,7 @@ def build_weekly_insight(
         previous_total=len(previous),
         delta=len(current) - len(previous),
         active_days=len(active_dates),
-        streak_days=_current_streak(active_dates, today),
+        streak_days=_current_streak(all_active_dates, today),
         kinds=kinds,
         keywords=keywords,
         highlights=highlights,

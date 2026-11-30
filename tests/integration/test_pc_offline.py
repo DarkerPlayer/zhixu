@@ -3,7 +3,7 @@ import runpy
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -218,18 +218,18 @@ async def test_weekly_insight_api_is_authenticated_and_validates_offset(tmp_path
     app = application["create_app"](service, "test-child", token)
     transport = httpx.ASGITransport(app=app)
 
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://127.0.0.1:5270"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:5270") as client:
         assert (await client.get("/api/insights/weekly")).status_code == 401
         client.headers["Authorization"] = f"Bearer {token}"
-        response = await client.get(
-            "/api/insights/weekly", params={"offset_minutes": -480}
-        )
+        response = await client.get("/api/insights/weekly", params={"offset_minutes": -480})
         assert response.status_code == 200
-        assert response.json() == {
-            "week_start": response.json()["week_start"],
-            "week_end": response.json()["week_end"],
+        body = response.json()
+        week_start = datetime.fromisoformat(body.pop("week_start"))
+        week_end = datetime.fromisoformat(body.pop("week_end"))
+        assert week_start.weekday() == 0
+        assert week_start.utcoffset() == timedelta(hours=8)
+        assert week_end - week_start == timedelta(days=7)
+        assert body == {
             "total": 0,
             "previous_total": 0,
             "delta": 0,
@@ -248,12 +248,12 @@ async def test_weekly_insight_api_is_authenticated_and_validates_offset(tmp_path
             "memory": None,
             "prompt": "这一周还没有记录。先留下一句话，让回顾从真实的一笔开始。",
         }
-        assert (await client.get(
-            "/api/insights/weekly", params={"offset_minutes": -841}
-        )).status_code == 422
-        assert (await client.get(
-            "/api/insights/weekly", params={"offset_minutes": 841}
-        )).status_code == 422
+        assert (
+            await client.get("/api/insights/weekly", params={"offset_minutes": -841})
+        ).status_code == 422
+        assert (
+            await client.get("/api/insights/weekly", params={"offset_minutes": 841})
+        ).status_code == 422
 
 
 @pytest.mark.parametrize("content_type", ["application/json", "multipart/form-data"])
