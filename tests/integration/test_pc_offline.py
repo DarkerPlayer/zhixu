@@ -3,7 +3,7 @@ import runpy
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -12,7 +12,7 @@ from zipfile import ZipFile
 import httpx
 import pytest
 from zhixu_core.ingest import ImportRequest, KnowledgeService
-from zhixu_core.records import Derivation, RecordPatch
+from zhixu_core.records import Derivation, Record, RecordKind, RecordPatch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -210,12 +210,20 @@ def test_loopback_runtime_offline_from_import_through_citation(tmp_path):
                 process.wait(timeout=5)
 
 
-@pytest.mark.asyncio
-async def test_weekly_insight_api_is_authenticated_and_validates_offset(tmp_path):
+@pytest.fixture
+def weekly_app(tmp_path):
     application = runpy.run_path(str(ROOT / "apps/desktop/local_app.py"))
     token = "synthetic-session"
     service = KnowledgeService(tmp_path / "workspace")
-    app = application["create_app"](service, "test-child", token)
+    app = application["create_app"](
+        service, "test-child", token, clock=lambda: datetime(2024, 2, 4, 17, tzinfo=UTC)
+    )
+    return app, service, token
+
+
+@pytest.mark.asyncio
+async def test_weekly_insight_api_is_authenticated_and_validates_offset(weekly_app):
+    app, _, token = weekly_app
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:5270") as client:
@@ -224,12 +232,9 @@ async def test_weekly_insight_api_is_authenticated_and_validates_offset(tmp_path
         response = await client.get("/api/insights/weekly", params={"offset_minutes": -480})
         assert response.status_code == 200
         body = response.json()
-        week_start = datetime.fromisoformat(body.pop("week_start"))
-        week_end = datetime.fromisoformat(body.pop("week_end"))
-        assert week_start.weekday() == 0
-        assert week_start.utcoffset() == timedelta(hours=8)
-        assert week_end - week_start == timedelta(days=7)
         assert body == {
+            "week_start": "2024-02-05T00:00:00+08:00",
+            "week_end": "2024-02-12T00:00:00+08:00",
             "total": 0,
             "previous_total": 0,
             "delta": 0,
@@ -254,6 +259,60 @@ async def test_weekly_insight_api_is_authenticated_and_validates_offset(tmp_path
         assert (
             await client.get("/api/insights/weekly", params={"offset_minutes": 841})
         ).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_weekly_insight_api_counts_stored_records_around_local_monday(weekly_app):
+    app, service, token = weekly_app
+
+    def save(timestamp: str, body: str, kind: RecordKind = RecordKind.NOTE) -> str:
+        instant = datetime.fromisoformat(timestamp)
+        saved = service.records.create(
+            Record(
+                record_id=str(uuid4()),
+                workspace_id=service.workspace_id,
+                kind=kind,
+                source_device_id="synthetic-test",
+                occurred_at=instant,
+                source_timezone="UTC",
+                created_at=instant,
+                body=body,
+            )
+        )
+        return saved.record_id
+
+    memory = save("2024-01-21T16:00:00Z", "旧记录")
+    save("2024-02-04T15:59:59Z", "上周末")
+    monday = save("2024-02-04T16:00:00Z", "周一零点")
+    latest = save("2024-02-04T17:00:00Z", "合成指标", RecordKind.METRIC)
+    save("2024-02-04T17:00:01Z", "未来记录")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:5270"
+    ) as client:
+        response = await client.get(
+            "/api/insights/weekly",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"offset_minutes": -480},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    body = response.json()
+    assert body["week_start"] == "2024-02-05T00:00:00+08:00"
+    assert body["week_end"] == "2024-02-12T00:00:00+08:00"
+    assert (body["total"], body["previous_total"], body["delta"]) == (2, 1, 1)
+    assert (body["active_days"], body["streak_days"]) == (1, 2)
+    assert body["kinds"] == {
+        "note": 1,
+        "metric": 1,
+        "audio": 0,
+        "document": 0,
+        "image": 0,
+        "video": 0,
+    }
+    assert [item["record_id"] for item in body["highlights"]] == [latest, monday]
+    assert body["memory"]["record_id"] == memory
 
 
 @pytest.mark.parametrize("content_type", ["application/json", "multipart/form-data"])

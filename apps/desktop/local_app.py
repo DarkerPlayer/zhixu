@@ -6,6 +6,7 @@ import os
 import secrets
 import socket
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,7 +66,17 @@ class NoteInput(BaseModel):
     external_source_key: str | None = Field(default=None, max_length=256)
 
 
-def create_app(service: KnowledgeService, instance_id: str, session_token: str) -> FastAPI:
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def create_app(
+    service: KnowledgeService,
+    instance_id: str,
+    session_token: str,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> FastAPI:
     app = FastAPI(title="知序本地工作台", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -220,7 +231,7 @@ def create_app(service: KnowledgeService, instance_id: str, session_token: str) 
         return asdict(
             build_weekly_insight(
                 service.list_records(),
-                now=datetime.now(UTC),
+                now=clock(),
                 offset_minutes=offset_minutes,
             )
         )
