@@ -1,0 +1,14 @@
+<resources>
+    <color name="paper">#141D18</color>
+    <color name="surface">#1E2922</color>
+    <color name="ink">#E7EEE4</color>
+    <color name="muted">#B3C2B4</color>
+    <color name="forest">#A6D3B4</color>
+    <color name="on_forest">#142D20</color>
+    <color name="sage">#32473B</color>
+    <color name="hairline">#495C4C</color>
+    <color name="ochre">#E6C388</color>
+    <color name="parchment">#383125</color>
+    <color name="error_ink">#FFB4A7</color>
+    <color name="ripple">#397E967C</color>
+</resources>

@@ -11,8 +11,22 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
-import android.text.InputType
-import android.view.ViewGroup
+import android.content.res.Configuration
+import android.content.res.ColorStateList
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.core.view.WindowCompat
+import androidx.core.widget.doAfterTextChanged
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.UUID
+import org.zhixu.app.R
+import org.zhixu.app.insights.Passage
+import org.zhixu.app.insights.buildLocalInsight
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -53,6 +67,7 @@ class MainActivity : Activity() {
     private var exportIds = emptyList<String>()
     private var importManifest: ModelManifest? = null
     private var displayedRecordingState: RecordingState? = null
+    private var displayedRecordingIssue: String? = null
     private val statusRefresh = object : Runnable {
         override fun run() {
             refreshRecording()
@@ -60,57 +75,252 @@ class MainActivity : Activity() {
         }
     }
 
+    private val ui by lazy { DesignSystem(this) }
+    private enum class Page(val label: Int, val icon: Int) {
+        TODAY(R.string.today, R.drawable.ic_today),
+        LIBRARY(R.string.library, R.drawable.ic_library),
+        REVIEW(R.string.review, R.drawable.ic_review),
+    }
+
+    private lateinit var homeRecords: LinearLayout
+    private lateinit var review: LinearLayout
+    private lateinit var glance: TextView
+    private lateinit var saveButton: Button
+    private lateinit var saveStatus: TextView
+    private lateinit var libraryHeading: TextView
+    private val pages = mutableMapOf<Page, ScrollView>()
+    private val navButtons = mutableMapOf<Page, Button>()
+    private var currentPage = Page.TODAY
+    private var saving = false
+    private var readVersion = 0
+    private var searchVersion = 0
+    private val runSearch = Runnable { searchLibrary() }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         exportIds = state?.getStringArrayList("export_ids").orEmpty()
         importManifest = state?.getString("model_manifest")?.let { Contract.json.decodeFromString(it) }
-        val outer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val spacing = (16 * resources.displayMetrics.density).toInt()
-            setPadding(spacing, spacing, spacing, spacing)
+            isFocusableInTouchMode = true
+            setBackgroundColor(ui.color(R.color.paper))
         }
-        scroll.addView(content)
-        outer.addView(scroll, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        ViewCompat.setOnApplyWindowInsetsListener(outer) { view, window ->
-            val bars = window.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+        ViewCompat.setOnApplyWindowInsetsListener(outer) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or
+                WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            window
+            insets
         }
-        setContentView(outer)
-        content.addView(TextView(this).apply { text = "知序"; textSize = 28f })
-        draft = EditText(this).apply {
-            hint = "写一条记录"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 2
-            setText(services.preferences.getString("draft", ""))
-        }
-        content.addView(draft)
-        content.addView(button("保存文字") {
-            val text = draft.text.toString()
-            if (text.isBlank()) return@button
-            background({ services.repository.save(CaptureInput(Kind.NOTE, text)) }) {
-                if (draft.text.toString() == text) draft.text.clear()
-                refresh()
+        val frame = FrameLayout(this)
+        outer.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        for (page in Page.entries) {
+            val content = ui.column(R.dimen.space_l).apply { ui.pad(this, R.dimen.page_padding) }
+            val scroll = ScrollView(this).apply {
+                isFillViewport = true
+                isVerticalScrollBarEnabled = false
+                addView(content)
             }
-        })
-        content.addView(button("从文件导入") { openDocument(PICK_ATTACHMENT) })
-        recordingButton = button("开始录音") { toggleRecording() }
-        content.addView(recordingButton)
-        recordingStatus = TextView(this)
-        content.addView(recordingStatus)
-        content.addView(button("本机模型与处理") { showModels() })
-        query = EditText(this).apply { hint = "搜索已保存的资料"; isSingleLine = true }
-        content.addView(query)
-        content.addView(button("搜索") { refresh() })
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(list)
-        refresh()
+            pages[page] = scroll
+            frame.addView(scroll)
+            content.addView(header(page))
+            when (page) {
+                Page.TODAY -> buildToday(content)
+                Page.LIBRARY -> buildLibrary(content, state?.getString("query").orEmpty())
+                Page.REVIEW -> {
+                    review = ui.column()
+                    review.addView(ui.label(getString(R.string.loading)))
+                    content.addView(review)
+                }
+            }
+        }
+        val bar = ui.row().apply {
+            setBackgroundColor(ui.color(R.color.surface))
+            ui.pad(this, R.dimen.space_m, R.dimen.space_s)
+        }
+        for (page in Page.entries) {
+            val button = ui.button(getString(page.label)) { selectPage(page) }
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(0, page.icon, 0, 0)
+            button.compoundDrawablePadding = ui.px(R.dimen.space_xs)
+            bar.addFlexible(button)
+            navButtons[page] = button
+        }
+        outer.addView(bar)
+        setContentView(outer)
+        val light = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, outer).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+        selectPage(Page.entries.firstOrNull { it.name == state?.getString("page") } ?: Page.TODAY)
+        if (state?.getBoolean("saving") == true) {
+            services.preferences.getString("pending_note", null)?.let(::saveNote)
+        }
         if (state == null) consumeShare(intent)
     }
 
+    private fun header(page: Page) = ui.column(R.dimen.space_m).apply {
+        addView(ui.row().apply {
+            val mark = ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_mark)
+                background = ui.shape(R.color.sage, R.dimen.control_radius)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val size = ui.px(R.dimen.mark_size)
+            addView(mark, size, size)
+            addFlexible(ui.label(getString(R.string.app_name), R.dimen.type_section))
+            addView(ui.label(getString(R.string.local_status), R.dimen.type_small, R.color.muted))
+        })
+        addView(ui.row().apply {
+            addFlexible(ui.heading(getString(page.label), display = true))
+            if (page == Page.TODAY) {
+                val date = java.time.LocalDate.now().format(DateTimeFormatter.ofPattern(getString(R.string.header_date), Locale.CHINA))
+                addView(ui.label(date, R.dimen.type_small, R.color.muted))
+            }
+        })
+    }
+
+    private fun selectPage(page: Page, focus: EditText? = null) {
+        if (currentPage != page) {
+            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(window.decorView.windowToken, 0)
+            currentFocus?.clearFocus()
+        }
+        currentPage = page
+        for ((candidate, view) in pages) view.visibility = if (candidate == page) View.VISIBLE else View.GONE
+        for ((candidate, button) in navButtons) {
+            val selected = candidate == page
+            button.isSelected = selected
+            ui.buttonAppearance(button, false, if (selected) R.color.sage else R.color.surface)
+            button.compoundDrawableTintList = ColorStateList.valueOf(ui.color(if (selected) R.color.forest else R.color.muted))
+            button.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        }
+        focus?.let {
+            it.requestFocus()
+            it.post { getSystemService(InputMethodManager::class.java).showSoftInput(it, InputMethodManager.SHOW_IMPLICIT) }
+        }
+    }
+
+    private fun buildToday(content: LinearLayout) {
+        val composer = ui.card()
+        composer.addView(ui.heading(getString(R.string.compose)))
+        draft = ui.field(R.string.draft_hint, true).apply {
+            setText(services.preferences.getString("draft", ""))
+            setSelection(length())
+        }
+        composer.addView(draft)
+        saveButton = ui.button(getString(R.string.save_note), true) { saveNote(draft.text.toString()) }
+        val count = ui.label("", R.dimen.type_small, R.color.muted)
+        fun update() {
+            val text = draft.text
+            count.text = getString(R.string.count_chars, Character.codePointCount(text, 0, text.length))
+            saveButton.isEnabled = !saving && text.isNotBlank()
+            saveButton.alpha = if (saveButton.isEnabled) 1f else 0.65f
+        }
+        val actions = ui.row().apply { addFlexible(count); addView(saveButton) }
+        composer.addView(actions)
+        saveStatus = ui.label("", R.dimen.type_small, R.color.forest).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        composer.addView(saveStatus)
+        draft.doAfterTextChanged {
+            update()
+            if (!saving) saveStatus.visibility = View.GONE
+        }
+        update()
+        content.addView(composer)
+        content.addView(ui.column(R.dimen.space_s).apply {
+            recordingButton = ui.button(getString(R.string.record_audio)) { toggleRecording() }
+            addView(ui.row().apply {
+                addFlexible(recordingButton)
+                addFlexible(ui.button(getString(R.string.import_file)) { openDocument(PICK_ATTACHMENT) })
+            })
+            recordingStatus = ui.label("", R.dimen.type_small, R.color.muted).apply {
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
+            addView(recordingStatus)
+        })
+        val glanceCard = ui.card(R.color.parchment)
+        glanceCard.addView(ui.row().apply {
+            addFlexible(ui.heading(getString(R.string.week_glance)))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_forward)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+        })
+        glance = ui.label(getString(R.string.loading), R.dimen.type_body, R.color.ochre)
+        glanceCard.addView(glance)
+        ui.action(glanceCard, getString(R.string.open_review)) { selectPage(Page.REVIEW) }
+        content.addView(glanceCard)
+        content.addView(ui.button(getString(R.string.search_library)) { selectPage(Page.LIBRARY, query) })
+        content.addView(ui.heading(getString(R.string.recent)))
+        homeRecords = ui.column()
+        content.addView(homeRecords)
+    }
+
+    private fun buildLibrary(content: LinearLayout, initialQuery: String) {
+        val form = ui.card()
+        query = ui.field(R.string.search_hint, false).apply {
+            setText(initialQuery)
+            setSelection(length())
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, action, _ ->
+                if (action == EditorInfo.IME_ACTION_SEARCH) { searchLibrary(); true } else false
+            }
+        }
+        form.addView(query)
+        form.addView(ui.row().apply {
+            addFlexible(ui.button(getString(R.string.search), true) { searchLibrary() })
+            addFlexible(ui.button(getString(R.string.clear_search)) { query.text.clear() })
+        })
+        query.doAfterTextChanged {
+            handler.removeCallbacks(runSearch)
+            handler.postDelayed(runSearch, 180)
+        }
+        content.addView(form)
+        libraryHeading = ui.heading(getString(R.string.recent))
+        content.addView(libraryHeading)
+        list = ui.column()
+        content.addView(list)
+        content.addView(ui.button(getString(R.string.local_tools)) { showModels() })
+    }
+
+    private fun saveNote(text: String) {
+        if (saving || text.isBlank()) return
+        val prefs = services.preferences
+        val key = prefs.getString("pending_key", null)?.takeIf { prefs.getString("pending_note", null) == text }
+            ?: "draft-" + UUID.randomUUID()
+        prefs.edit().putString("draft", draft.text.toString()).putString("pending_note", text).putString("pending_key", key).apply()
+        saving = true
+        saveButton.isEnabled = false
+        saveButton.setText(R.string.saving)
+        saveStatus.visibility = View.GONE
+        fun finished() {
+            saving = false
+            saveButton.setText(R.string.save_note)
+            saveButton.isEnabled = draft.text.isNotBlank()
+            saveButton.alpha = if (saveButton.isEnabled) 1f else 0.65f
+            saveStatus.visibility = View.VISIBLE
+        }
+        background({ services.repository.save(CaptureInput(Kind.NOTE, text, externalSourceKey = key)) }, { error ->
+            finished()
+            saveStatus.setTextColor(ui.color(R.color.error_ink))
+            saveStatus.text = getString(R.string.save_error, error.localizedMessage.orEmpty())
+        }) {
+            if (draft.text.toString() == text) draft.text.clear()
+            prefs.edit().putString("draft", draft.text.toString()).remove("pending_note").remove("pending_key").apply()
+            finished()
+            saveStatus.setTextColor(ui.color(R.color.forest))
+            saveStatus.setText(R.string.saved)
+            refresh()
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
+        services.preferences.edit().putString("draft", draft.text.toString()).apply()
+        outState.putString("page", currentPage.name)
+        outState.putString("query", query.text.toString().take(256))
+        outState.putBoolean("saving", saving)
         outState.putStringArrayList("export_ids", ArrayList(exportIds))
         importManifest?.let { outState.putString("model_manifest", Contract.encode(it)) }
         super.onSaveInstanceState(outState)
@@ -124,6 +334,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         handler.removeCallbacks(statusRefresh)
+        handler.removeCallbacks(runSearch)
         services.preferences.edit().putString("draft", draft.text.toString()).apply()
         super.onPause()
     }
@@ -161,7 +372,7 @@ class MainActivity : Activity() {
                 }
                 services.repository.save(CaptureInput(kind, body, listOf(input)))
             }
-        }) { refresh() }
+        }) { toast(getString(R.string.imported)); refresh() }
     }
 
     private fun attachment(uri: Uri): AttachmentInput {
@@ -171,110 +382,158 @@ class MainActivity : Activity() {
         }
         val name = original?.substringAfterLast('/')?.substringAfterLast('\\')?.take(255)?.ifBlank { null } ?: "attachment"
         return AttachmentInput(name, contentResolver.getType(uri) ?: "application/octet-stream") {
-            contentResolver.openInputStream(uri) ?: throw IOException("无法读取文件")
+            contentResolver.openInputStream(uri) ?: throw IOException(getString(R.string.read_file_failure))
         }
     }
 
     private fun refresh() {
-        if (!::query.isInitialized) return
-        val term = query.text.toString()
+        val version = ++readVersion
         background({
-            if (term.isBlank()) services.repository.recent().map { it to "" }
-            else services.repository.search(term, 40).map {
+            val rows = services.repository.recordsForReview()
+            buildLocalInsight(rows, Instant.now(), ZoneId.systemDefault()) to previews(rows.take(4))
+        }, { error ->
+            if (version == readVersion) {
+                glance.text = getString(R.string.read_failed, error.localizedMessage.orEmpty())
+                review.removeAllViews()
+                review.addView(ui.label(glance.text))
+                review.addView(ui.button(getString(R.string.retry)) { refresh() })
+            }
+        }) { (insight, records) ->
+            if (version != readVersion) return@background
+            glance.text = getString(R.string.week_glance_value, insight.total, insight.activeDays)
+            (glance.parent as View).contentDescription = "${getString(R.string.open_review)}，${glance.text}"
+            showRows(homeRecords, records, "")
+            ReviewPanel(this, ui).render(review, insight, { selectPage(Page.TODAY, draft) }) { passage ->
+                recordCard(passage)
+            }
+        }
+        searchLibrary()
+    }
+
+    private fun searchLibrary() {
+        handler.removeCallbacks(runSearch)
+        val term = query.text.toString()
+        val version = ++searchVersion
+        background({
+            if (term.isBlank()) previews(services.repository.recent())
+            else services.repository.search(term, 40).distinctBy { it.evidence.recordId }.map {
                 services.repository.get(it.evidence.recordId).record to it.evidence.quote
             }
         }) { values ->
-            if (term != query.text.toString()) return@background
-            list.removeAllViews()
-            values.forEach { (record, quote) -> list.addView(button(title(record, quote)) { detail(record.recordId) }) }
-            if (values.isEmpty()) list.addView(TextView(this).apply { text = if (term.isBlank()) "还没有保存的资料" else "没有匹配资料" })
+            if (version == searchVersion && term == query.text.toString()) {
+                libraryHeading.setText(if (term.isBlank()) R.string.recent else R.string.matches)
+                showRows(list, values, term)
+            }
         }
     }
 
-    private fun title(record: Record, quote: String = ""): String {
-        val localDate = Instant.parse(record.occurredAt).atZone(ZoneId.of(record.sourceTimezone)).toLocalDate()
-        val label = quote.ifBlank { record.body }.lineSequence().first().take(68).ifBlank {
-            when (record.kind) {
-                Kind.NOTE -> "文字"
-                Kind.AUDIO -> "录音"
-                Kind.DOCUMENT -> "文档"
-                Kind.IMAGE -> "图片"
-                Kind.VIDEO -> "视频"
-                Kind.METRIC -> "指标"
-            }
-        }
-        return "$localDate  $label"
+    private fun previews(rows: List<Record>): List<Pair<Record, String>> {
+        val names = services.repository.previewFilenamesFor(rows)
+        return rows.map { it to names[it.recordId].orEmpty() }
     }
+
+    private fun showRows(target: LinearLayout, rows: List<Pair<Record, String>>, term: String) {
+        target.removeAllViews()
+        rows.forEach { (record, quote) ->
+            target.addView(recordCard(Passage(record.recordId, record.kind, record.occurredAt, quote.ifBlank { record.body })))
+        }
+        if (rows.isEmpty()) target.addView(ui.card().apply {
+            addView(ui.label(getString(if (term.isBlank()) R.string.no_records else R.string.no_match)))
+            if (term.isBlank()) addView(ui.button(getString(R.string.write_note)) { selectPage(Page.TODAY, draft) })
+        })
+    }
+
+    private fun localTime(instant: String): String =
+        Instant.parse(instant).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy.MM.dd  HH:mm"))
+
+    private fun recordCard(passage: Passage): LinearLayout {
+        val kind = getString(passage.kind.displayName)
+        val whenSaved = localTime(passage.occurredAt)
+        val raw = passage.excerpt
+        val excerpt = raw.substring(0, raw.offsetByCodePoints(0, minOf(160, raw.codePointCount(0, raw.length)))).trim()
+        return ui.card().apply {
+            addView(ui.label(getString(R.string.record_meta, kind, whenSaved), R.dimen.type_small, R.color.muted))
+            if (excerpt.isNotBlank()) addView(ui.label(excerpt).apply {
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            ui.action(this, getString(R.string.open_record, kind, whenSaved, excerpt)) { detail(passage.recordId) }
+        }
+    }
+
+    private fun title(record: Record) = getString(R.string.record_meta, getString(record.kind.displayName), localTime(record.occurredAt))
 
     private fun detail(id: String) {
         background({ services.repository.get(id) to services.queue.forRecord(id) }) { (detail, jobs) ->
-            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            body.addView(TextView(this).apply { text = detail.record.body })
+            val body = ui.column().apply { ui.pad(this, R.dimen.page_padding) }
+            body.addView(ui.label(getString(R.string.detail_revision, detail.record.localRevision), R.dimen.type_small, R.color.muted))
+            if (detail.record.body.isNotBlank()) body.addView(ui.label(detail.record.body).apply { setTextIsSelectable(true) })
             detail.assets.forEach { asset ->
-                body.addView(button("打开 ${asset.originalFilename}") { openAsset(asset) })
+                body.addView(button(getString(R.string.open_asset, asset.originalFilename)) { openAsset(asset) })
             }
             detail.derivations.filterNot { it.stale }.forEach { candidate ->
                 body.addView(TextView(this).apply {
                     text = buildString {
                         appendLine(candidate.result)
                         candidate.evidence.forEach { evidence ->
-                            appendLine(if (evidence.startMs == null) evidence.quote else "${evidence.startMs}–${evidence.endMs} 毫秒  ${evidence.quote}")
+                            appendLine(if (evidence.startMs == null) evidence.quote else getString(R.string.evidence_range, evidence.startMs, evidence.endMs ?: "…", evidence.quote))
                         }
                     }
                 })
-                body.addView(button("确认这版候选") {
-                    val response = EditText(this).apply { hint = "写下你的确认" }
-                    AlertDialog.Builder(this).setTitle("确认候选").setView(response)
-                        .setPositiveButton("确认") { _, _ ->
+                body.addView(button(getString(R.string.confirm_draft)) {
+                    val response = ui.field(R.string.confirm_hint, true)
+                    val form = ui.column().apply { ui.pad(this, R.dimen.space_l); addView(response) }
+                    AlertDialog.Builder(this).setTitle(getString(R.string.confirm_title)).setView(form)
+                        .setPositiveButton(getString(R.string.confirm)) { _, _ ->
                             val value = response.text.toString()
                             background({ services.repository.confirm(id, candidate.derivationId, value) }) {
-                                toast("已保存确认快照")
+                                toast(getString(R.string.confirmed))
                             }
-                        }.setNegativeButton("取消", null).show()
+                        }.setNegativeButton(getString(R.string.cancel), null).show()
                 })
             }
             detail.confirmations.forEach { confirmation ->
-                body.addView(TextView(this).apply { text = "已确认  ${confirmation.userText}\n${confirmation.snapshot}" })
+                body.addView(ui.label(getString(R.string.confirmation, confirmation.userText, confirmation.snapshot)))
             }
             if (detail.record.kind == Kind.NOTE || detail.record.kind == Kind.AUDIO) {
-                body.addView(button("排入本机整理") {
+                body.addView(button(getString(R.string.enqueue)) {
                     val task = if (detail.record.kind == Kind.AUDIO && detail.derivations.none { it.taskType == "transcript" && !it.stale }) {
                         "transcript"
                     } else {
                         "summary"
                     }
-                    background({ services.queue.enqueue(id, detail.record.localRevision, task, "local-default") }) { toast("已排入本机队列") }
+                    background({ services.queue.enqueue(id, detail.record.localRevision, task, "local-default") }) { toast(getString(R.string.queued)) }
                 })
             }
             jobs.forEach { job ->
-                body.addView(TextView(this).apply { text = jobLabel(job) })
+                body.addView(ui.label(jobLabel(job)))
                 if (job.status.wire in setOf("failed", "blocked", "cancelled")) {
-                    body.addView(button("重新排队") {
-                        background({ services.queue.retry(job.jobId) }) { toast("已重新排队") }
+                    body.addView(button(getString(R.string.requeue)) {
+                        background({ services.queue.retry(job.jobId) }) { toast(getString(R.string.requeued)) }
                     })
                 }
             }
             if (detail.assets.any { detail.record.kind in setOf(Kind.DOCUMENT, Kind.IMAGE, Kind.VIDEO) }) {
-                body.addView(TextView(this).apply { text = "原件已保存，待解析" })
+                body.addView(ui.label(getString(R.string.pending_parse), R.dimen.type_small, R.color.muted))
             }
             val scroll = ScrollView(this).apply { addView(body) }
             AlertDialog.Builder(this).setTitle(title(detail.record)).setView(scroll)
-                .setPositiveButton("关闭", null)
-                .setNeutralButton("导出") { _, _ -> chooseExport(listOf(id)) }
+                .setPositiveButton(getString(R.string.close), null)
+                .setNeutralButton(getString(R.string.export_record)) { _, _ -> chooseExport(listOf(id)) }
                 .show()
         }
     }
 
     private fun jobLabel(job: Job): String {
         val state = when (job.status.wire) {
-            "queued" -> "待处理"
-            "running" -> "正在处理"
-            "succeeded" -> "已完成"
-            "failed" -> "失败"
-            "cancelled" -> "已取消"
-            else -> "暂不可处理"
+            "queued" -> getString(R.string.task_queued)
+            "running" -> getString(R.string.task_running)
+            "succeeded" -> getString(R.string.task_succeeded)
+            "failed" -> getString(R.string.task_failed)
+            "cancelled" -> getString(R.string.task_cancelled)
+            else -> getString(R.string.task_blocked)
         }
-        val operation = if (job.taskType == "transcript") "转写" else "整理"
+        val operation = if (job.taskType == "transcript") getString(R.string.transcribe) else getString(R.string.summarize)
         return "$operation：$state" + (job.error?.let { " · $it" } ?: "")
     }
 
@@ -284,7 +543,7 @@ class MainActivity : Activity() {
                 val uri = FileProvider.getUriForFile(this, "$packageName.originals", file, asset.originalFilename)
                 startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, asset.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             } catch (_: RuntimeException) {
-                toast("没有可打开此原件的应用")
+                toast(getString(R.string.no_viewer))
             }
         }
     }
@@ -292,17 +551,17 @@ class MainActivity : Activity() {
     private fun showModels() {
         background({ Capability.entries.associateWith(services.models::availability) }) { models ->
             val message = models.entries.joinToString("\n") { (capability, status) ->
-                val label = if (capability == Capability.ASR) "语音转写" else "文字模型"
+                val label = if (capability == Capability.ASR) getString(R.string.asr) else getString(R.string.llm)
                 when (status) {
-                    is ModelAvailability.Ready -> "$label：${status.model.manifest.id} ${status.model.manifest.version}"
-                    is ModelAvailability.Unavailable -> "$label：未启用可用模型"
+                    is ModelAvailability.Ready -> getString(R.string.model_ready, label, status.model.manifest.id, status.model.manifest.version)
+                    is ModelAvailability.Unavailable -> getString(R.string.model_unavailable, label)
                 }
             }
-            AlertDialog.Builder(this).setTitle("本机模型与处理")
-                .setMessage("$message\n当前预览版尚未接入端侧推理运行时。")
-                .setPositiveButton("运行待处理队列") { _, _ -> runProcessing() }
-                .setNeutralButton("导入模型清单") { _, _ -> openDocument(PICK_MANIFEST, "application/json") }
-                .setNegativeButton("关闭", null).show()
+            AlertDialog.Builder(this).setTitle(getString(R.string.local_tools))
+                .setMessage(getString(R.string.model_status, message))
+                .setPositiveButton(getString(R.string.process_queue)) { _, _ -> runProcessing() }
+                .setNeutralButton(getString(R.string.import_manifest)) { _, _ -> openDocument(PICK_MANIFEST, "application/json") }
+                .setNegativeButton(getString(R.string.close), null).show()
         }
     }
 
@@ -311,9 +570,9 @@ class MainActivity : Activity() {
             var processed = 0
             try {
                 while (processed < 100 && services.pipeline.runNext() != null) processed++
-                runOnUiThread { toast(if (processed == 0) "当前没有可运行的任务" else "已检查 $processed 个任务") }
+                runOnUiThread { toast(if (processed == 0) getString(R.string.no_jobs) else getString(R.string.queue_run, processed)) }
             } catch (_: Exception) {
-                runOnUiThread { toast("任务队列读取失败") }
+                runOnUiThread { toast(getString(R.string.queue_read_failed)) }
             }
         }
     }
@@ -343,7 +602,7 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == MICROPHONE_PERMISSION) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) requestNotificationOrStart()
-            else toast("请授予麦克风权限后开始录音")
+            else toast(getString(R.string.grant_mic))
         } else if (requestCode == NOTIFICATION_PERMISSION) {
             controller.start()
         }
@@ -351,30 +610,42 @@ class MainActivity : Activity() {
 
     private fun refreshRecording() {
         val state = controller.state()
+        val issue = services.recordingIssue
+        if (state == displayedRecordingState && issue == displayedRecordingIssue) return
+        displayedRecordingIssue = issue
         if ((displayedRecordingState is RecordingState.Running || displayedRecordingState == RecordingState.Stopping) &&
             (state == RecordingState.Idle || state is RecordingState.Interrupted)) refresh()
         displayedRecordingState = state
         recordingButton.isEnabled = state != RecordingState.Stopping
-        recordingButton.text = if (state is RecordingState.Running || state == RecordingState.Starting) "停止录音" else "开始录音"
-        recordingStatus.text = services.recordingIssue ?: when (state) {
-            RecordingState.Idle -> ""
-            RecordingState.Starting -> "正在启动麦克风"
-            RecordingState.Stopping -> "正在保存录音"
-            is RecordingState.Running -> "正在录音"
-            RecordingState.PermissionRequired -> "需要麦克风权限"
-            RecordingState.LowSpace -> "可用空间不足，录音未启动"
+        val active = state is RecordingState.Running || state == RecordingState.Starting
+        recordingButton.setText(when {
+            active -> R.string.stop_recording
+            state == RecordingState.Stopping -> R.string.mic_saving
+            else -> R.string.record_audio
+        })
+        ui.buttonAppearance(recordingButton, active)
+        val label = when (state) {
+            RecordingState.Idle -> getString(R.string.mic_idle)
+            RecordingState.Starting -> getString(R.string.mic_start)
+            RecordingState.Stopping -> getString(R.string.mic_saving)
+            is RecordingState.Running -> getString(R.string.mic_on)
+            RecordingState.PermissionRequired -> getString(R.string.mic_permission)
+            RecordingState.LowSpace -> getString(R.string.mic_low_space)
             is RecordingState.Interrupted -> {
                 val reason = when (state.gap.reason) {
-                    GapReason.PROCESS_INTERRUPTED -> "应用进程中断"
-                    GapReason.PERMISSION_REVOKED -> "麦克风权限已撤回"
-                    GapReason.MICROPHONE_UNAVAILABLE -> "麦克风无法继续录制"
-                    GapReason.LOW_SPACE -> "可用空间不足"
-                    GapReason.WRITE_FAILED -> "本地写入失败"
+                    GapReason.PROCESS_INTERRUPTED -> getString(R.string.process_interrupted)
+                    GapReason.PERMISSION_REVOKED -> getString(R.string.permission_revoked)
+                    GapReason.MICROPHONE_UNAVAILABLE -> getString(R.string.mic_unavailable)
+                    GapReason.LOW_SPACE -> getString(R.string.low_space)
+                    GapReason.WRITE_FAILED -> getString(R.string.write_failed)
                 }
                 val until = state.gap.recordedThrough?.atZone(ZoneId.systemDefault())?.toLocalTime()?.withNano(0)
-                if (until == null) "录音中断 · $reason" else "音频保留至 $until，随后中断 · $reason"
+                if (until == null) getString(R.string.gap, reason) else getString(R.string.gap_until, until, reason)
             }
         }
+        val message = listOfNotNull(label, issue).joinToString(" · ")
+        if (recordingStatus.text != message) recordingStatus.text = message
+        recordingStatus.setTextColor(ui.color(if (active) R.color.forest else R.color.muted))
     }
 
     @Suppress("DEPRECATION")
@@ -402,15 +673,15 @@ class MainActivity : Activity() {
                     val local = File.createTempFile("export-", ".zip", cacheDir)
                     try {
                         services.repository.export(ids, local)
-                        val output = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("无法写入导出位置")
+                        val output = contentResolver.openOutputStream(uri, "wt") ?: throw IOException(getString(R.string.export_write_failed))
                         output.use { target -> local.inputStream().use { it.copyTo(target) } }
                     } finally {
                         local.delete()
                     }
-                }) { toast("已导出") }
+                }) { toast(getString(R.string.exported)) }
             }
             PICK_MANIFEST -> background({
-                val stream = contentResolver.openInputStream(uri) ?: throw IOException("无法读取模型清单")
+                val stream = contentResolver.openInputStream(uri) ?: throw IOException(getString(R.string.invalid_manifest))
                 val bytes = stream.use { input ->
                     val buffer = ByteArray(16_385)
                     var offset = 0
@@ -419,28 +690,28 @@ class MainActivity : Activity() {
                         if (read < 0) break
                         offset += read
                     }
-                    require(offset <= 16_384) { "模型清单过大" }
+                    require(offset <= 16_384) { getString(R.string.oversized_manifest) }
                     buffer.copyOf(offset)
                 }
                 Contract.json.decodeFromString<ModelManifest>(bytes.decodeToString())
             }) { manifest ->
                 importManifest = manifest
                 AlertDialog.Builder(this).setTitle(manifest.id)
-                    .setMessage("版本 ${manifest.version}\n大小 ${manifest.bytes} 字节\n许可证 ${manifest.license}")
-                    .setPositiveButton("选择模型文件") { _, _ -> openDocument(PICK_MODEL) }
-                    .setNegativeButton("取消", null).show()
+                    .setMessage(getString(R.string.model_details, manifest.version, manifest.bytes, manifest.license))
+                    .setPositiveButton(getString(R.string.choose_model)) { _, _ -> openDocument(PICK_MODEL) }
+                    .setNegativeButton(getString(R.string.cancel), null).show()
             }
             PICK_MODEL -> {
                 val manifest = importManifest ?: return
                 services.inference.execute {
                     val result = services.models.install(manifest) {
-                        contentResolver.openInputStream(uri) ?: throw IOException("无法读取模型文件")
+                        contentResolver.openInputStream(uri) ?: throw IOException(getString(R.string.read_model_failure))
                     }
                     runOnUiThread {
                         toast(when (result) {
-                            is ModelInstallResult.Installed -> "已校验并保存模型"
-                            is ModelInstallResult.Rejected -> "模型导入失败 · ${result.reason}"
-                            ModelInstallResult.Cancelled -> "已取消模型导入"
+                            is ModelInstallResult.Installed -> getString(R.string.installed)
+                            is ModelInstallResult.Rejected -> getString(R.string.install_rejected, result.reason)
+                            ModelInstallResult.Cancelled -> getString(R.string.cancelled_install)
                         })
                     }
                 }
@@ -449,15 +720,19 @@ class MainActivity : Activity() {
     }
 
     private fun button(label: String, click: () -> Unit) =
-        Button(this).apply { text = label; isAllCaps = false; setOnClickListener { click() } }
+        ui.button(label, action = click)
 
-    private fun <T> background(work: () -> T, success: (T) -> Unit) {
+    private fun <T> background(
+        work: () -> T,
+        failure: (Exception) -> Unit = { toast(it.localizedMessage ?: getString(R.string.local_processing_failed)) },
+        success: (T) -> Unit,
+    ) {
         services.io.execute {
             try {
                 val value = work()
                 runOnUiThread { if (!isDestroyed) success(value) }
             } catch (error: Exception) {
-                runOnUiThread { if (!isDestroyed) toast(error.message ?: "本机处理失败") }
+                runOnUiThread { if (!isDestroyed) failure(error) }
             }
         }
     }

@@ -145,6 +145,15 @@ class OfflineRepository(
         return records.recent(workspaceId, limit).map(::decode)
     }
 
+    internal fun previewFilenamesFor(rows: List<Record>): Map<String, String> {
+        val ids = rows.filter { it.body.isBlank() }.map { it.recordId }
+        if (ids.isEmpty()) return emptyMap()
+        return records.previewFilenames(workspaceId, ids).associate { it.recordId to it.filename }
+    }
+
+    /** The current workspace's non-deleted records, without the recent-list display limit. */
+    fun recordsForReview(): List<Record> = records.recent(workspaceId, Int.MAX_VALUE).map(::decode)
+
     override fun confirm(recordId: String, derivationId: String, userText: String): Confirmation =
         database.transaction {
             val record = current(recordId)

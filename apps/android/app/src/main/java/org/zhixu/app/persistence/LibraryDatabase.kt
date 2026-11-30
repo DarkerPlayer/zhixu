@@ -32,6 +32,8 @@ data class RecordVersionRow(val recordId: String, val localRevision: Long, val j
 @Entity(tableName = "assets", primaryKeys = ["recordId", "sha256", "filename"])
 data class AssetRow(val recordId: String, val sha256: String, val filename: String, val json: String)
 
+data class PreviewFilename(val recordId: String, val filename: String)
+
 @Entity(
     tableName = "derivations",
     indices = [
@@ -106,6 +108,14 @@ interface RecordDao {
 
     @Query("SELECT * FROM assets WHERE recordId = :id ORDER BY filename, sha256")
     fun assets(id: String): List<AssetRow>
+
+    @Query("""
+        SELECT a.recordId, MIN(a.filename) AS filename
+        FROM assets AS a JOIN records AS r ON a.recordId = r.id
+        WHERE r.workspaceId = :workspace AND r.deleted = 0 AND a.recordId IN (:ids)
+        GROUP BY a.recordId
+    """)
+    fun previewFilenames(workspace: String, ids: List<String>): List<PreviewFilename>
 
     @Insert fun insertAssets(values: List<AssetRow>)
 

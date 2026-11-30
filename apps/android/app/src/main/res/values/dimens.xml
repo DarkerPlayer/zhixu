@@ -1,0 +1,16 @@
+<resources>
+    <dimen name="space_xs">4dp</dimen>
+    <dimen name="space_s">8dp</dimen>
+    <dimen name="space_m">12dp</dimen>
+    <dimen name="space_l">16dp</dimen>
+    <dimen name="page_padding">20dp</dimen>
+    <dimen name="card_radius">20dp</dimen>
+    <dimen name="control_radius">14dp</dimen>
+    <dimen name="min_target">48dp</dimen>
+    <dimen name="stroke">1dp</dimen>
+    <dimen name="mark_size">32dp</dimen>
+    <dimen name="type_display">30sp</dimen>
+    <dimen name="type_section">19sp</dimen>
+    <dimen name="type_body">16sp</dimen>
+    <dimen name="type_small">14sp</dimen>
+</resources>

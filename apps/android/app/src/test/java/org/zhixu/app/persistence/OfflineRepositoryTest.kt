@@ -19,6 +19,14 @@ import org.zhixu.app.domain.*
 class OfflineRepositoryTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun reviewReadsPastTheRecentListLimit() {
+        TestLibrary(folder.root).open().use { library ->
+            repeat(51) { library.repository.save(CaptureInput(Kind.NOTE, "合成资料 $it")) }
+            assertEquals(50, library.repository.recent().size)
+            assertEquals(51, library.repository.recordsForReview().size)
+        }
+    }
+
     @Test fun noteAndHashAddressedAttachmentSurviveReopenAndDuplicateImport() {
         val paths = TestLibrary(folder.root)
         val input = CaptureInput(
