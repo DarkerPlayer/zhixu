@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhixu.org/contracts/v1/confirmation.schema.json",
+  "title": "Zhixu Confirmation v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "confirmation_id", "record_id", "derivation_id",
+    "user_text", "snapshot", "created_at"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "confirmation_id": {"type": "string", "format": "uuid"},
+    "record_id": {"type": "string", "format": "uuid"},
+    "derivation_id": {"type": "string", "format": "uuid"},
+    "user_text": {"type": "string"},
+    "snapshot": {"type": "string"},
+    "created_at": {"type": "string", "format": "date-time"}
+  }
+}

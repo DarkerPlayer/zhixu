@@ -1,0 +1,15 @@
+{
+  "connector_id": "zhixu-stdio-mcp",
+  "version": "0.1.0",
+  "capabilities": ["capture_text", "knowledge_search", "read_chunk"],
+  "permissions": {
+    "default": ["record:write"],
+    "optional": ["record:read"]
+  },
+  "network": false,
+  "input_formats": ["application/json", "text/plain"],
+  "input_limits": {
+    "external_id_utf8_bytes": 256,
+    "text_utf8_bytes": 262144
+  }
+}

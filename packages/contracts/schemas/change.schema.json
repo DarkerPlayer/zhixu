@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhixu.org/contracts/v1/change.schema.json",
+  "title": "Zhixu Change v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "op_id", "record_id", "base_revision", "operation", "payload"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "op_id": {"type": "string", "format": "uuid"},
+    "record_id": {"type": "string", "format": "uuid"},
+    "previous_op_id": {"type": ["string", "null"], "format": "uuid"},
+    "base_revision": {"type": "integer", "minimum": 0},
+    "operation": {"enum": ["create", "update", "delete", "restore", "confirm", "derive"]},
+    "payload": {"type": "object"}
+  }
+}

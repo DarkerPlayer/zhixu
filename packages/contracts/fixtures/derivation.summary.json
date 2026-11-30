@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "derivation_id": "22222222-2222-4222-8222-222222222222",
+  "record_id": "11111111-1111-4111-8111-111111111111",
+  "input_local_revision": 1,
+  "input_sha256": "8b64fba8b286c863a8caaf644651c17ef525f6c810a7f94e6b5c1f3e5d0daef3",
+  "task_type": "summary",
+  "processor_version": "fixture-processor@1",
+  "model_profile": "fixture-model",
+  "result": "这是仅用于测试的机器候选摘要。",
+  "evidence": [
+    {
+      "record_id": "11111111-1111-4111-8111-111111111111",
+      "local_revision": 1,
+      "page": null,
+      "start_ms": null,
+      "end_ms": null,
+      "quote": "一条用于契约测试的合成记录。"
+    }
+  ],
+  "created_at": "2026-11-30T01:32:00Z",
+  "stale": false
+}

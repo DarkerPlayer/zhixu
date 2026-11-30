@@ -1,0 +1,21 @@
+{
+  "connector_id": "zhixu-media-processors",
+  "version": "0.1.0",
+  "capabilities": ["extract_text", "ocr", "extract_subtitles", "transcribe_audio"],
+  "permissions": ["asset:read", "temporary_files:write", "process:spawn"],
+  "network": false,
+  "input_formats": [
+    "text/plain", "text/markdown", "application/pdf", "image/png", "image/jpeg",
+    "video/mp4", "video/x-matroska", "video/webm", "application/x-subrip", "text/vtt"
+  ],
+  "input_limits": {
+    "document_bytes": 26214400,
+    "document_pdf_pages": 300,
+    "image_bytes": 26214400,
+    "image_pixels": 40000000,
+    "video_bytes": 536870912,
+    "video_seconds": 7200,
+    "sidecar_subtitle_bytes": 8388608,
+    "external_command_timeout_seconds": 120
+  }
+}

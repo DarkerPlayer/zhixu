@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhixu-client"
+version = "0.1.0"
+description = "Python client and offline bundle writer for Zhixu"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.28,<1", "tzdata; sys_platform == 'win32'"]
+
+[project.urls]
+Homepage = "https://github.com/DarkerPlayer/zhixu"
+Issues = "https://github.com/DarkerPlayer/zhixu/issues"
+
+[tool.setuptools]
+packages = ["zhixu_client"]

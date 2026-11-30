@@ -1,0 +1,10 @@
+{
+  "id": "synthetic-install-check",
+  "version": "1",
+  "source": "fixture:synthetic",
+  "license": "test-only",
+  "sha256": "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
+  "runtime": "fake",
+  "capability": "asr",
+  "bytes": 7
+}

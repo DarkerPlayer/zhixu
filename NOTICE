@@ -1,0 +1,11 @@
+Zhixu
+Copyright 2026 Zhixu contributors
+
+This product contains an independently prepared public implementation of a
+local-first personal memory workspace. This source distribution does not
+include model weights, private user data, signing material, or production
+deployment configuration.
+
+Third-party libraries and user-supplied model files remain subject to their
+respective licenses. A license for a runtime does not automatically grant a
+license for every model used with that runtime.

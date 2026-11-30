@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhixu.org/contracts/v1/capabilities.schema.json",
+  "title": "Zhixu Capabilities v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "node_id", "roles", "features"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "node_id": {"type": "string", "minLength": 1},
+    "roles": {"type": "array", "items": {"enum": ["local", "hub", "worker"]}, "uniqueItems": true},
+    "features": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "profile": {"enum": ["local", "storage", "cpu", "gpu"]},
+    "hub_epoch": {"type": "string", "minLength": 1},
+    "feature_status": {
+      "type": "object",
+      "additionalProperties": {"type": "boolean"}
+    }
+  }
+}

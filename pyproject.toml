@@ -1,0 +1,63 @@
+[project]
+name = "zhixu"
+version = "0.1.0"
+description = "Local-first, modular personal memory and knowledge workspace"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "httpx>=0.28,<1",
+  "jsonschema>=4.23,<5",
+  "platformdirs>=4.3,<5",
+  "pydantic>=2.10,<3",
+  "python-multipart>=0.0.20,<1",
+  "tzdata>=2026.1; sys_platform == 'win32'",
+  "uvicorn>=0.34,<1",
+]
+
+[project.urls]
+Homepage = "https://github.com/DarkerPlayer/zhixu"
+Issues = "https://github.com/DarkerPlayer/zhixu/issues"
+Source = "https://github.com/DarkerPlayer/zhixu"
+
+[project.scripts]
+zhixu-server = "zhixu_server.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+  "httpx2>=2.16,<3",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<1",
+  "ruff>=0.9,<1",
+]
+
+[tool.uv]
+package = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["packages/core/zhixu_core", "apps/server/zhixu_server"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+pythonpath = [
+  ".",
+  "packages/core",
+  "packages/python-client",
+  "apps/server",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"apps/server/zhixu_server/app.py" = ["B008"]

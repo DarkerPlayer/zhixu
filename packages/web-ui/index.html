@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>知序工作台</title>
+    <link rel="stylesheet" href="/ui-assets/workbench.css">
+    <script src="/ui-assets/workbench.js" defer></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="page top-inner">
+        <a class="brand" href="/">知序</a>
+        <nav aria-label="工作台导航">
+          <a href="#library">资料</a>
+          <a href="#search-section">搜索</a>
+          <a href="#activity">任务</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page">
+      <div class="heading">
+        <h1>知识工作台</h1>
+        <a id="export" class="secondary" href="/api/export">导出工作空间</a>
+      </div>
+
+      <section class="panel" aria-labelledby="capture-heading">
+        <h2 id="capture-heading">添加资料</h2>
+        <div class="capture-grid">
+          <form id="import-note">
+            <label for="note">笔记</label>
+            <textarea id="note" name="text" required rows="4" placeholder="写下想留存的内容"></textarea>
+            <button type="submit">保存笔记</button>
+          </form>
+          <form id="import-file">
+            <label for="file">文件</label>
+            <input id="file" name="file" type="file" required>
+            <p class="hint">原件会保留。UTF-8 文本可以搜索。</p>
+            <button type="submit">导入文件</button>
+          </form>
+        </div>
+        <p id="notice" role="status" aria-live="polite"></p>
+      </section>
+
+      <section id="search-section" class="panel" aria-labelledby="search-heading">
+        <h2 id="search-heading">搜索原文</h2>
+        <form id="search">
+          <label class="sr-only" for="query">关键词</label>
+          <input id="query" name="q" type="search" required maxlength="512" placeholder="输入关键词">
+          <button type="submit">搜索</button>
+        </form>
+        <p id="search-status" role="status" aria-live="polite"></p>
+        <ul id="matches" class="entries"></ul>
+        <details id="citation" hidden>
+          <summary id="citation-title">引用原文</summary>
+          <p id="citation-body" class="body-text"></p>
+        </details>
+      </section>
+
+      <div class="collection-grid">
+        <section id="library" class="panel" aria-labelledby="library-heading">
+          <h2 id="library-heading">最近资料</h2>
+          <ul id="records" class="entries"></ul>
+        </section>
+        <section id="activity" class="panel" aria-labelledby="activity-heading">
+          <h2 id="activity-heading">本机任务</h2>
+          <ul id="jobs" class="entries"></ul>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

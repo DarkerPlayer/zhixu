@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhixu.org/contracts/v1/asset.schema.json",
+  "title": "Zhixu Asset v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "sha256", "record_id", "mime", "bytes", "original_filename"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "record_id": {"type": "string", "format": "uuid"},
+    "mime": {"type": "string", "minLength": 1, "maxLength": 255},
+    "bytes": {"type": "integer", "minimum": 0},
+    "original_filename": {"type": "string", "minLength": 1, "maxLength": 255}
+  }
+}

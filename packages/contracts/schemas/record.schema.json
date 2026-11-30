@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhixu.org/contracts/v1/record.schema.json",
+  "title": "Zhixu Record v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "record_id",
+    "workspace_id",
+    "kind",
+    "source_device_id",
+    "occurred_at",
+    "source_timezone",
+    "created_at",
+    "body",
+    "tags",
+    "local_revision",
+    "revision",
+    "deleted"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "record_id": {"type": "string", "format": "uuid"},
+    "workspace_id": {"type": "string", "format": "uuid"},
+    "kind": {"enum": ["note", "audio", "document", "image", "video", "metric"]},
+    "source_device_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "external_source_key": {"type": ["string", "null"], "minLength": 1, "maxLength": 256},
+    "occurred_at": {"type": "string", "format": "date-time"},
+    "source_timezone": {"type": "string", "minLength": 1, "maxLength": 64},
+    "created_at": {"type": "string", "format": "date-time"},
+    "body": {"type": "string"},
+    "tags": {"type": "array", "items": {"type": "string", "maxLength": 128}, "uniqueItems": true},
+    "local_revision": {"type": "integer", "minimum": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "deleted": {"type": "boolean"}
+  }
+}
