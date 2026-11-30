@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="same-origin">
   <meta name="color-scheme" content="light dark">
   <title>知序 · 本地工作台</title>
   <link rel="icon" type="image/svg+xml" href="/ui-assets/zhixu.svg">
@@ -68,7 +69,7 @@
               <div class="capture-title"><span class="icon-tile"><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg></span><h2 id="capture-heading">快速记录</h2></div>
               <form id="import-note">
                 <label for="note" class="sr-only">笔记正文</label>
-                <textarea id="note" name="text" rows="3" maxlength="1048576" required placeholder="此刻，有什么想记下的？"></textarea>
+                <textarea id="note" name="text" readonly rows="3" maxlength="1048576" required placeholder="此刻，有什么想记下的？"></textarea>
                 <div class="compose-controls">
                   <button type="button" class="quiet" data-action="pick"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg>选择文件</button>
                   <div class="save-group"><span id="word-count" class="meta">0 字</span><button class="primary" type="submit" id="save-note" disabled>保存笔记<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
@@ -114,7 +115,9 @@
             </svg>
             <div class="week-content"><div class="week-title"><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg><h2 id="glance-heading">本周一瞥</h2></div><p class="week-date" id="glance-dates"></p><div id="glance"><p>正在读取本周资料…</p></div><a href="#review" class="week-link">打开周报<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
           </section>
-          <section id="local-data" class="paper data-card" aria-labelledby="data-heading"><span class="icon-tile"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span><h2 id="data-heading">本机与数据</h2><p>资料保存在本机。导出包包含原件、历史版本和已确认的快照。</p><a id="export" href="/api/export" class="text-action"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出工作空间</a></section>
+          <section id="local-data" class="paper data-card" aria-labelledby="data-heading"><span class="icon-tile"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span><h2 id="data-heading">本机与数据</h2><p>资料保存在本机。导出包包含原件、历史版本和已确认的快照。</p>
+            <form id="export-form" method="post" action="/api/export" target="_blank" rel="noopener" hidden></form>
+            <a id="export" href="/api/export" class="text-action"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出工作空间</a></section>
         </aside>
       </div>
     </div>

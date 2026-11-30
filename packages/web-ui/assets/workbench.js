@@ -14,7 +14,7 @@ const taskErrors = {
   "The local text parser failed.": "本机文本解析失败。",
 };
 const recordDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
-const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" });
+const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", timeZone: "UTC" });
 const viewScroll = { today: 0, library: 0, review: 0 };
 const PAGE_SIZE = 40;
 let view = "today";
@@ -31,6 +31,7 @@ let searchPending = false;
 let searchRequest = 0;
 let searchTimer;
 let downloadNoticeTimer;
+const downloadOwners = new WeakMap();
 let visibleCount = PAGE_SIZE;
 let detailRequest = 0;
 let refreshRequest = 0;
@@ -126,13 +127,19 @@ function bindDownload(link) {
   link.addEventListener("click", async (event) => {
     event.preventDefault();
     if (link.hasAttribute("aria-busy")) return;
-    const status = link.closest("dialog") ? $("detail-download-status") : $("download-status");
+    const inDetail = link.closest("dialog") === $("detail");
+    const status = inDetail ? $("detail-download-status") : $("download-status");
+    const detailVersion = detailRequest;
+    const owner = Symbol();
+    downloadOwners.set(status, owner);
+    const current = () => downloadOwners.get(status) === owner &&
+      (!inDetail || ($("detail").open && detailRequest === detailVersion));
     link.setAttribute("aria-busy", "true");
     if (status === $("download-status")) clearTimeout(downloadNoticeTimer);
     status.textContent = "正在准备下载…";
     try {
       const response = await authorizedFetch(link.href);
-      const filename = downloadFilename(response, link.id === "export" ? "zhixu-workspace.zip" : "知序原件");
+      const filename = downloadFilename(response, "知序原件");
       const url = URL.createObjectURL(await response.blob());
       const anchor = element("a");
       anchor.href = url;
@@ -141,12 +148,12 @@ function bindDownload(link) {
       anchor.click();
       anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      status.textContent = "已交给浏览器下载。" + filename;
+      if (current()) status.textContent = "已交给浏览器下载。" + filename;
     } catch (error) {
-      status.textContent = "下载失败。 " + error.message;
+      if (current()) status.textContent = "下载失败。 " + error.message;
     } finally {
       link.removeAttribute("aria-busy");
-      if (status === $("download-status")) {
+      if (current() && !inDetail) {
         clearTimeout(downloadNoticeTimer);
         downloadNoticeTimer = setTimeout(() => { status.textContent = ""; }, 6000);
       }
@@ -188,6 +195,7 @@ function writeNote() {
 }
 
 function pickFile() {
+  if (saving) return;
   navigate("today", true, false);
   $("file").click();
 }
@@ -258,11 +266,12 @@ $("note").addEventListener("input", () => {
   persistDraft();
 });
 window.addEventListener("resize", sizeNote);
-$("file").addEventListener("change", () => {
-  if ($("file").files.length) {
-    chooseFile($("file").files[0]);
-    showNotice("已选择文件，点击“导入原件”保存。");
-  }
+$("file").addEventListener("change", (event) => {
+  const file = event.currentTarget.files[0];
+  event.currentTarget.value = "";
+  if (!file || saving) return;
+  chooseFile(file);
+  showNotice("已选择文件，点击“导入原件”保存。");
 });
 let dragDepth = 0;
 const composer = $("composer");
@@ -295,7 +304,7 @@ window.addEventListener("drop", (event) => {
 
 async function save(event) {
   event.preventDefault();
-  if (saving) return;
+  if (saving || $("note").readOnly) return;
   const isFile = event.currentTarget === $("import-file");
   const originalText = $("note").value;
   if (isFile && !selectedFile) { pickFile(); return; }
@@ -308,7 +317,7 @@ async function save(event) {
   const payload = new FormData();
   if (isFile) payload.append("file", file, file.name);
   saving = true;
-  const controls = Array.from(composer.querySelectorAll("button"));
+  const controls = Array.from(composer.querySelectorAll("button, input[type=file]"));
   controls.forEach((control) => { control.disabled = true; });
   showNotice(isFile ? "正在保存原件…" : "正在保存笔记…");
   try {
@@ -330,6 +339,7 @@ async function save(event) {
   } finally {
     saving = false;
     controls.forEach((control) => { control.disabled = false; });
+    $("command-list").querySelector("[data-pick-file]")?.removeAttribute("disabled");
   }
 }
 $("import-note").addEventListener("submit", save);
@@ -545,8 +555,15 @@ function stat(value, label, className) {
   return group;
 }
 
+function calendarDate(iso) {
+  // The API sends fixed-offset boundaries. Preserve their civil dates across DST.
+  return new Date(iso.slice(0, 10) + "T00:00:00Z");
+}
+
 function renderWeek(data) {
-  const range = shortDate.format(new Date(data.week_start)) + " — " + shortDate.format(new Date(new Date(data.week_end).valueOf() - 1));
+  const lastDay = calendarDate(data.week_end);
+  lastDay.setUTCDate(lastDay.getUTCDate() - 1);
+  const range = shortDate.format(calendarDate(data.week_start)) + " — " + shortDate.format(lastDay);
   $("glance-dates").textContent = range;
   $("review-dates").textContent = range;
   const sections = [];
@@ -691,6 +708,10 @@ function commandButtons() {
       closeDialog($("commands"));
       command.run();
     }, "command-option", command.icon);
+    if (command.run === pickFile) {
+      action.dataset.pickFile = "";
+      action.disabled = saving;
+    }
     action.append(icon("chevron"));
     return action;
   });
@@ -707,7 +728,7 @@ function openCommands() {
 
 $("commands").addEventListener("keydown", (event) => {
   if (event.isComposing) return;
-  const options = Array.from($("command-list").children);
+  const options = Array.from($("command-list").querySelectorAll("button:enabled"));
   if (!options.length) return;
   if (event.key === "Enter" && document.activeElement === $("command-query")) {
     event.preventDefault();
@@ -721,13 +742,18 @@ $("commands").addEventListener("keydown", (event) => {
 });
 $("command-query").addEventListener("input", commandButtons);
 
+document.querySelector(".skip").addEventListener("click", (event) => {
+  event.preventDefault();
+  $("main").focus();
+});
+
 document.addEventListener("click", (event) => {
   const control = event.target.closest("[data-action]");
   if (control) {
     switch (control.dataset.action) {
       case "commands": openCommands(); break;
       case "jobs": openDialog($("activity")); void refresh(); break;
-      case "pick": if (!saving) pickFile(); break;
+      case "pick": pickFile(); break;
       case "remove-file": chooseFile(null); showNotice(""); composer.querySelector('[data-action="pick"]').focus(); break;
     }
     return;
@@ -789,10 +815,16 @@ async function initialize() {
     draftKey = "zhixuDraft-" + Array.from(new Uint8Array(digest), (part) => part.toString(16).padStart(2, "0")).join("");
   } else draftKey = "zhixuDraft-offline";
   const draft = readSession(draftKey);
-  if (!$("note").value && draft) {
-    $("note").value = draft;
+  const note = $("note");
+  if (draft && note.value && draft !== note.value) {
+    note.value = draft + "\n\n" + note.value;
+    showNotice("已恢复暂存草稿，并保留窗口中的输入。");
+    persistDraft();
+  } else if (draft) {
+    note.value = draft;
     showNotice("已恢复此窗口的草稿。");
-  } else if ($("note").value) persistDraft();
+  } else if (note.value) persistDraft();
+  note.readOnly = false;
   $("save-note").disabled = false;
   $("import-file").querySelector('[type="submit"]').disabled = false;
   updateComposer();
@@ -800,5 +832,20 @@ async function initialize() {
   window.addEventListener("popstate", () => navigate(location.hash.slice(1), false));
   await refresh();
 }
-bindDownload($("export"));
+$("export-form").addEventListener("formdata", (event) => {
+  event.formData.set("session", session);
+});
+$("export").addEventListener("click", (event) => {
+  event.preventDefault();
+  const status = $("download-status");
+  downloadOwners.delete(status);
+  clearTimeout(downloadNoticeTimer);
+  if (!session) {
+    status.textContent = "请从桌面启动器重新打开工作台以导出资料。";
+    return;
+  }
+  $("export-form").requestSubmit();
+  status.textContent = "已提交导出请求，可在浏览器下载列表查看进度。";
+  downloadNoticeTimer = setTimeout(() => { status.textContent = ""; }, 6000);
+});
 void initialize();
