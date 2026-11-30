@@ -8,8 +8,8 @@
 
 | 模块 | 当前可用能力 | 预览阶段边界 |
 | --- | --- | --- |
-| Android | 无账号本机保存、系统分享导入、录音与 WAV 恢复、Room 持久化、关键词搜索、导出、持久任务与模型包原子启用 | 真实 sherpa-onnx/llama.cpp 提供器、真机长测和同步客户端尚未交付 |
-| PC | Python 本地知识核心、文件/笔记导入、FTS 搜索与引用回读、导出、loopback 网页工作台、Go 子进程启动器 | 尚无 macOS/Windows 安装包，本地真实 ASR/生成模型尚未接入 |
+| Android | 无账号本机保存、系统分享导入、录音与 WAV 恢复、Room 持久化、关键词搜索、导出、持久任务、模型包原子启用，以及今天/资料库/回顾三段式本地体验 | 真实 sherpa-onnx/llama.cpp 提供器、真机长测和同步客户端尚未交付 |
+| PC | Python 本地知识核心、文件/笔记导入、FTS 搜索与引用回读、受保护导出、loopback 网页工作台、Go 子进程启动器，以及响应式今天/资料库/每周回顾体验 | 尚无 macOS/Windows 安装包，本地真实 ASR/生成模型尚未接入 |
 | 服务器 | FastAPI 认证 API、存储/搜索、同步原语、持久任务租约、原件备份恢复、Compose 配置 | CPU/GPU profile 尚未装配真实处理 provider；同步 change log 尚未自动投影到可搜索记录 |
 | 开发者 | JSON Schema/固定样例、Python SDK、离线知识包、stdio MCP 文字写入、文档/OCR/视频音轨处理边界和合成示例 | 处理器是隔离组件，尚未接通服务器 worker 执行链；不声称视频画面理解 |
 
@@ -40,6 +40,14 @@ uv run zhixu-server serve --data-dir ./data/server
 
 `init` 会在终端输出一次初始令牌；它不会被写入普通日志。容器、Android 和更完整的安装步骤见 [`docs/install`](docs/install/)。
 
+## 本地体验
+
+PC 与 Android 现在共享“今天、资料库、回顾”的产品结构，但不共享活跃数据库。快速记录会先落到本机；PC 会恢复同一浏览器会话内尚未提交的草稿，Android 会把待提交草稿写入持久日志后再进入写入队列。失败会保留原文并明确显示，不会伪造成功。
+
+每周回顾直接从本机已保存资料计算，包含本周资料数、活跃天数、跨周连续记录、类型构成、词迹、片段、往日回响和一个记录提示。它是确定性的本地提取与统计，不是生成式模型结论；空库会显示可行动的空状态，不会编造洞察。
+
+PC 工作台还提供命令面板、键盘保存、拖放导入、安全关键词高亮、深色/高对比度/减少动态效果适配、窄屏底部导航，以及不在浏览器内聚合完整导出包的受保护导出流程。
+
 ## 验证
 
 ```bash
@@ -49,6 +57,12 @@ uv run ruff format --check .
 uv run python scripts/check_public_bundle.py --root .
 go -C apps/desktop test ./...
 ./apps/android/gradlew -p apps/android testDebugUnitTest lintDebug assembleDebug
+```
+
+安装 Playwright Chromium 后，可追加运行真实浏览器回归：
+
+```bash
+node tests/web/workbench-browser.cjs
 ```
 
 公开扫描会拒绝凭据形状文本、个人绝对路径、内部迁移笔记、数据库、录音、模型权重、签名材料和未批准二进制。
