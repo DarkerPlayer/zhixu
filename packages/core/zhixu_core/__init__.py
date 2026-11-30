@@ -1,5 +1,11 @@
 """Public Python domain core for Zhixu."""
 
+from .insights import (
+    InsightHighlight,
+    InsightKeyword,
+    WeeklyInsight,
+    build_weekly_insight,
+)
 from .records import (
     Asset,
     Confirmation,
@@ -20,10 +26,14 @@ __all__ = [
     "Conflict",
     "Derivation",
     "Evidence",
+    "InsightHighlight",
+    "InsightKeyword",
     "NotFound",
     "Record",
     "RecordKind",
     "RecordPatch",
     "RecordStore",
     "UnsupportedSchema",
+    "WeeklyInsight",
+    "build_weekly_insight",
 ]

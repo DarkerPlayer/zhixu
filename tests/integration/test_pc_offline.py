@@ -157,6 +157,7 @@ def test_loopback_runtime_offline_from_import_through_citation(tmp_path):
                 assert session.status_code == 204
                 assert "set-cookie" not in session.headers
                 assert client.get(f"{base_url}/api/jobs").status_code == 401
+                assert client.get(f"{base_url}/api/insights/weekly").status_code == 401
                 client.headers.update(auth)
                 blocked = client.post(
                     f"{base_url}/api/imports",
@@ -207,6 +208,52 @@ def test_loopback_runtime_offline_from_import_through_citation(tmp_path):
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_weekly_insight_api_is_authenticated_and_validates_offset(tmp_path):
+    application = runpy.run_path(str(ROOT / "apps/desktop/local_app.py"))
+    token = "synthetic-session"
+    service = KnowledgeService(tmp_path / "workspace")
+    app = application["create_app"](service, "test-child", token)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://127.0.0.1:5270"
+    ) as client:
+        assert (await client.get("/api/insights/weekly")).status_code == 401
+        client.headers["Authorization"] = f"Bearer {token}"
+        response = await client.get(
+            "/api/insights/weekly", params={"offset_minutes": -480}
+        )
+        assert response.status_code == 200
+        assert response.json() == {
+            "week_start": response.json()["week_start"],
+            "week_end": response.json()["week_end"],
+            "total": 0,
+            "previous_total": 0,
+            "delta": 0,
+            "active_days": 0,
+            "streak_days": 0,
+            "kinds": {
+                "note": 0,
+                "audio": 0,
+                "document": 0,
+                "image": 0,
+                "video": 0,
+                "metric": 0,
+            },
+            "keywords": [],
+            "highlights": [],
+            "memory": None,
+            "prompt": "这一周还没有记录。先留下一句话，让回顾从真实的一笔开始。",
+        }
+        assert (await client.get(
+            "/api/insights/weekly", params={"offset_minutes": -841}
+        )).status_code == 422
+        assert (await client.get(
+            "/api/insights/weekly", params={"offset_minutes": 841}
+        )).status_code == 422
 
 
 @pytest.mark.parametrize("content_type", ["application/json", "multipart/form-data"])

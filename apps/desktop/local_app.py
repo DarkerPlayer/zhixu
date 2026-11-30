@@ -7,6 +7,7 @@ import secrets
 import socket
 import sys
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Thread
@@ -28,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "packages/core"))
 
 from zhixu_core.ingest import ImportRequest, KnowledgeService  # noqa: E402
+from zhixu_core.insights import build_weekly_insight  # noqa: E402
 from zhixu_core.platform import WorkspaceBusy, workspace_lock  # noqa: E402
 from zhixu_core.records import Conflict, NotFound  # noqa: E402
 
@@ -210,6 +212,18 @@ def create_app(service: KnowledgeService, instance_id: str, session_token: str) 
     @app.get("/api/jobs")
     def jobs():
         return [asdict(job) for job in service.list_jobs()]
+
+    @app.get("/api/insights/weekly")
+    def weekly_insight(
+        offset_minutes: int = Query(default=0, ge=-840, le=840),
+    ):
+        return asdict(
+            build_weekly_insight(
+                service.list_records(),
+                now=datetime.now(UTC),
+                offset_minutes=offset_minutes,
+            )
+        )
 
     @app.get("/api/export")
     @app.post("/api/export")
