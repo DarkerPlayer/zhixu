@@ -15,6 +15,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.zhixu.app.recording.RecordingState
 import org.zhixu.app.services
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -133,6 +136,79 @@ class MainActivityTest {
             assertEquals("新的草稿", editor.text.toString())
             assertTrue(app.hasText("保存失败"))
             assertFalse(app.hasText("已保存到本机"))
+        }
+    }
+
+    private fun MainActivity.journalKeyOnDisk(text: String): String {
+        val file = File(applicationInfo.dataDir, "shared_prefs/workspace.xml")
+        val values = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).getElementsByTagName("string")
+        val entry = (0 until values.length).map { values.item(it) as Element }
+            .singleOrNull { it.textContent == text && it.getAttribute("name").startsWith("submitted_note/") }
+        assertNotNull("The submitted text and source key must be recoverable directly from disk", entry)
+        return entry!!.getAttribute("name").removePrefix("submitted_note/").also { assertTrue(it.isNotBlank()) }
+    }
+
+    @Test fun submittedTextIsOnDiskBeforeNewTypingEvenWhenTheWriterIsBlocked() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { lifecycle ->
+            val app = lifecycle.get()
+            app.finishReads()
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            app.services.io.execute { entered.countDown(); release.await(20, TimeUnit.SECONDS) }
+            val text = "等待导入时提交 A<&>"
+            val next = "正在输入 B"
+            val editor = app.views().filterIsInstance<EditText>().single()
+            val sourceKey = try {
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                editor.setText(text)
+                app.button("保存记录").performClick()
+                editor.setText(next)
+                assertFalse(app.hasText("已保存到本机"))
+                app.journalKeyOnDisk(text)
+            } finally { release.countDown() }
+            app.finishReads()
+            assertEquals(next, editor.text.toString())
+            val rows = app.services.io.submit<List<String>> {
+                val id = app.services.repository.save(CaptureInput(Kind.NOTE, text, externalSourceKey = sourceKey))
+                assertEquals(id, app.services.repository.recent().single().recordId)
+                app.services.repository.recent().map { it.body }
+            }.get()
+            assertEquals(listOf(text), rows)
+        }
+    }
+
+    @Test fun failedJournalWriteKeepsTheTextAndAllowsAnExplicitRetry() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { lifecycle ->
+            val app = lifecycle.get()
+            app.finishReads()
+            val editor = app.views().filterIsInstance<EditText>().single()
+            val directory = File(app.applicationInfo.dataDir, "shared_prefs")
+            val backup = File(app.applicationInfo.dataDir, "round-two-test-prefs")
+            assertTrue(directory.renameTo(backup))
+            try {
+                assertTrue(directory.createNewFile()) // A file at the directory path makes the real commit fail.
+                editor.setText("暂存失败的原文")
+                app.button("保存记录").performClick()
+                assertTrue(app.hasText("草稿暂存失败"))
+                assertEquals("暂存失败的原文", editor.text.toString())
+                assertTrue(app.button("保存记录").isEnabled)
+                app.finishReads()
+                assertTrue(app.services.io.submit<Boolean> { app.services.repository.recent().isEmpty() }.get())
+            } finally {
+                directory.delete()
+                assertTrue(backup.renameTo(directory))
+            }
+            val release = CountDownLatch(1)
+            app.services.io.execute { release.await(20, TimeUnit.SECONDS) }
+            try {
+                app.button("保存记录").performClick()
+                app.journalKeyOnDisk("暂存失败的原文")
+            } finally { release.countDown() }
+            app.finishReads()
+            assertTrue(app.hasText("已保存到本机"))
+            assertEquals(listOf("暂存失败的原文"), app.services.io.submit<List<String>> {
+                app.services.repository.recent().map { it.body }
+            }.get())
         }
     }
 

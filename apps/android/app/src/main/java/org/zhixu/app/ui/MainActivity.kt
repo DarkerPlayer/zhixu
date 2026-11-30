@@ -339,6 +339,20 @@ open class MainActivity : Activity() {
         if (saving || text.isBlank()) return
         val prefs = services.preferences
         val key = retryKey ?: pendingNotes().entries.firstOrNull { it.value == text }?.key ?: "draft-" + UUID.randomUUID()
+        // Confirm the recovery copy before this click returns and the editor accepts another change.
+        @android.annotation.SuppressLint("ApplySharedPref")
+        val staged = try {
+            prefs.edit().putString(PENDING_PREFIX + key, text).commit()
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!staged) {
+            saveStatus.text = getString(R.string.draft_stage_failed)
+            saveStatus.setTextColor(ui.color(R.color.error_ink))
+            saveStatus.visibility = View.VISIBLE
+            renderPending()
+            return
+        }
         submission = Submission(key, text)
         renderPending()
         saveButton.isEnabled = false
@@ -353,8 +367,6 @@ open class MainActivity : Activity() {
             saveStatus.visibility = View.VISIBLE
         }
         background({
-            // The journal entry survives independent edits. Only a successful repository result may clear it.
-            check(prefs.edit().putString(PENDING_PREFIX + key, text).commit()) { getString(R.string.draft_stage_failed) }
             services.repository.save(CaptureInput(Kind.NOTE, text, externalSourceKey = key))
         }, { error ->
             finished()
