@@ -38,6 +38,7 @@ class MainActivityTest {
     private fun MainActivity.finishReads() {
         repeat(3) {
             services.io.submit {}.get()
+            services.weeklyReads.submit {}.get()
             shadowOf(Looper.getMainLooper()).idle()
         }
     }
@@ -133,6 +134,102 @@ class MainActivityTest {
             assertTrue(app.hasText("保存失败"))
             assertFalse(app.hasText("已保存到本机"))
         }
+    }
+
+    @Test fun busyWeeklyReaderCannotDelayCapture() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { lifecycle ->
+            val app = lifecycle.get()
+            app.finishReads()
+            val gate = CountDownLatch(1)
+            val entered = CountDownLatch(1)
+            app.services.weeklyReads.execute { entered.countDown(); gate.await(10, TimeUnit.SECONDS) }
+            try {
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                lifecycle.pause().resume()
+                app.views().filterIsInstance<EditText>().single().setText("独立写入")
+                app.button("保存记录").performClick()
+                val rows = app.services.io.submit<List<String>> { app.services.repository.recent().map { it.body } }
+                assertEquals(listOf("独立写入"), rows.get(2, TimeUnit.SECONDS))
+            } finally { gate.countDown() }
+        }
+    }
+
+    @Test fun failedSubmissionCanBeRetriedAfterRotationAndAnotherSuccessfulSave() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { lifecycle ->
+            var app = lifecycle.get()
+            app.finishReads()
+            val db = app.openOrCreateDatabase("zhixu.db", 0, null)
+            db.execSQL("CREATE TRIGGER fail_capture BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+            val editor = app.views().filterIsInstance<EditText>().single()
+            val gate = CountDownLatch(1)
+            app.services.io.submit { gate.await(5, TimeUnit.SECONDS) }
+            try {
+                editor.setText("第一份失败草稿")
+                app.button("保存记录").performClick()
+                editor.setText("第二份继续写")
+            } finally { gate.countDown() }
+            app.finishReads()
+            db.execSQL("DROP TRIGGER fail_capture")
+            db.close()
+            assertTrue(app.hasText("第一份失败草稿"))
+            lifecycle.recreate()
+            app = lifecycle.get()
+            assertEquals("第二份继续写", app.views().filterIsInstance<EditText>().single().text.toString())
+            app.button("保存记录").performClick()
+            app.finishReads()
+            assertTrue(app.hasText("第一份失败草稿"))
+            app.button("重试这份草稿").performClick()
+            app.finishReads()
+            val stored = app.services.io.submit<List<String>> { app.services.repository.recent().map { it.body } }.get()
+            assertEquals(listOf("第一份失败草稿", "第二份继续写").sorted(), stored.sorted())
+        }
+    }
+
+    @Test fun failedWeeklyRefreshReplacesTheAccessibleSuccessCount() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { lifecycle ->
+            val app = lifecycle.get()
+            app.finishReads()
+            fun card() = app.views().first { it.contentDescription?.contains("查看本周回顾") == true }
+            assertTrue(card().contentDescription.contains("0 条记录"))
+            app.openOrCreateDatabase("zhixu.db", 0, null).use { it.execSQL("DROP TABLE records") }
+            lifecycle.pause().resume()
+            app.finishReads()
+            assertTrue(app.hasText("读取本机资料失败"))
+            assertTrue(card().contentDescription.contains("读取本机资料失败"))
+            assertFalse(card().contentDescription.contains("0 条记录"))
+        }
+    }
+
+    @Test fun sundayMidnightRefreshesBothTheDateAndWeekWhileResumedOrReturning() {
+        val original = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+            Robolectric.buildActivity(ClockedActivity::class.java).setup().use { lifecycle ->
+                val app = lifecycle.get()
+                app.services.io.submit {
+                    app.services.repository.save(CaptureInput(Kind.NOTE, "周日原文", occurredAt = app.instant))
+                }.get()
+                lifecycle.pause().resume()
+                app.finishReads()
+                assertTrue(app.hasText("11 月 29 日"))
+                assertTrue(app.hasText("1 条记录 · 活跃 1 天"))
+                app.instant = java.time.Instant.parse("2026-11-30T00:00:01Z")
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+                app.finishReads()
+                assertTrue(app.hasText("11 月 30 日"))
+                assertTrue(app.hasText("0 条记录 · 活跃 0 天"))
+                lifecycle.pause()
+                app.instant = java.time.Instant.parse("2026-12-01T02:00:00Z")
+                lifecycle.resume()
+                app.finishReads()
+                assertTrue(app.hasText("12 月 1 日"))
+            }
+        } finally { java.util.TimeZone.setDefault(original) }
+    }
+
+    class ClockedActivity : MainActivity() {
+        var instant: java.time.Instant = java.time.Instant.parse("2026-11-29T23:59:58Z")
+        override fun currentInstant() = instant
     }
 
     @Test fun recreationKeepsTheOpenLibrarySearchAndUnsubmittedDraft() {

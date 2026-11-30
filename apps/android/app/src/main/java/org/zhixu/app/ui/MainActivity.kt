@@ -26,7 +26,8 @@ import java.util.Locale
 import java.util.UUID
 import org.zhixu.app.R
 import org.zhixu.app.insights.Passage
-import org.zhixu.app.insights.buildLocalInsight
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Future
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -56,7 +57,9 @@ import org.zhixu.app.recording.RecordingState
 import org.zhixu.app.recording.ServiceRecordingController
 import org.zhixu.app.services
 
-class MainActivity : Activity() {
+open class MainActivity : Activity() {
+    protected open fun currentInstant(): Instant = Instant.now()
+
     private lateinit var draft: EditText
     private lateinit var query: EditText
     private lateinit var list: LinearLayout
@@ -71,6 +74,8 @@ class MainActivity : Activity() {
     private val statusRefresh = object : Runnable {
         override fun run() {
             refreshRecording()
+            val local = currentInstant().atZone(ZoneId.systemDefault())
+            if (local.toLocalDate() != displayedDate || local.offset != displayedOffset) refresh()
             handler.postDelayed(this, 1000)
         }
     }
@@ -91,8 +96,15 @@ class MainActivity : Activity() {
     private val pages = mutableMapOf<Page, ScrollView>()
     private val navButtons = mutableMapOf<Page, Button>()
     private var currentPage = Page.TODAY
-    private var saving = false
+    private data class Submission(val key: String, val text: String)
+    private var submission: Submission? = null
+    private val saving: Boolean get() = submission != null
+    private lateinit var pendingPanel: LinearLayout
+    private lateinit var dateLabel: TextView
+    private var displayedDate: java.time.LocalDate? = null
+    private var displayedOffset: java.time.ZoneOffset? = null
     private var readVersion = 0
+    private var reviewJob: Future<*>? = null
     private var searchVersion = 0
     private val runSearch = Runnable { searchLibrary() }
 
@@ -153,8 +165,11 @@ class MainActivity : Activity() {
             isAppearanceLightNavigationBars = light
         }
         selectPage(Page.entries.firstOrNull { it.name == state?.getString("page") } ?: Page.TODAY)
+        val pending = pendingNotes()
+        renderPending()
         if (state?.getBoolean("saving") == true) {
-            services.preferences.getString("pending_note", null)?.let(::saveNote)
+            val key = state.getString("saving_key") ?: pending.keys.singleOrNull()
+            key?.let { pending[it]?.let { text -> saveNote(text, key) } }
         }
         if (state == null) consumeShare(intent)
     }
@@ -174,8 +189,8 @@ class MainActivity : Activity() {
         addView(ui.row().apply {
             addFlexible(ui.heading(getString(page.label), display = true))
             if (page == Page.TODAY) {
-                val date = java.time.LocalDate.now().format(DateTimeFormatter.ofPattern(getString(R.string.header_date), Locale.CHINA))
-                addView(ui.label(date, R.dimen.type_small, R.color.muted))
+                dateLabel = ui.label("", R.dimen.type_small, R.color.muted)
+                addView(dateLabel)
             }
         })
     }
@@ -223,6 +238,8 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         composer.addView(saveStatus)
+        pendingPanel = ui.column()
+        composer.addView(pendingPanel)
         draft.doAfterTextChanged {
             update()
             if (!saving) saveStatus.visibility = View.GONE
@@ -285,30 +302,67 @@ class MainActivity : Activity() {
         content.addView(ui.button(getString(R.string.local_tools)) { showModels() })
     }
 
-    private fun saveNote(text: String) {
+    private fun pendingNotes(): Map<String, String> {
+        val prefs = services.preferences
+        val legacyKey = prefs.getString("pending_key", null)
+        val legacyText = prefs.getString("pending_note", null)
+        if (legacyKey != null && legacyText != null) {
+            prefs.edit().putString(PENDING_PREFIX + legacyKey, legacyText).remove("pending_key").remove("pending_note").apply()
+        }
+        return prefs.all.entries.filter { it.key.startsWith(PENDING_PREFIX) && it.value is String }
+            .associate { it.key.removePrefix(PENDING_PREFIX) to it.value as String }
+    }
+
+    private fun renderPending() {
+        pendingPanel.removeAllViews()
+        val pending = pendingNotes().filterKeys { it != submission?.key }
+        pendingPanel.visibility = if (pending.isEmpty()) View.GONE else View.VISIBLE
+        if (pending.isEmpty()) return
+        pendingPanel.addView(ui.heading(getString(R.string.pending_drafts)))
+        for ((key, text) in pending) {
+            pendingPanel.addView(ui.card(R.color.parchment).apply {
+                addView(ui.label(text).apply { maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END })
+                addView(ui.row().apply {
+                    addFlexible(ui.button(getString(R.string.read_draft)) {
+                        val body = ui.label(text).apply { setTextIsSelectable(true); ui.pad(this, R.dimen.space_l) }
+                        AlertDialog.Builder(this@MainActivity).setTitle(R.string.pending_drafts)
+                            .setView(ScrollView(this@MainActivity).apply { addView(body) })
+                            .setPositiveButton(R.string.close, null).show()
+                    })
+                    addFlexible(ui.button(getString(R.string.retry_draft)) { saveNote(text, key) }.apply { isEnabled = !saving })
+                })
+            })
+        }
+    }
+
+    private fun saveNote(text: String, retryKey: String? = null) {
         if (saving || text.isBlank()) return
         val prefs = services.preferences
-        val key = prefs.getString("pending_key", null)?.takeIf { prefs.getString("pending_note", null) == text }
-            ?: "draft-" + UUID.randomUUID()
-        prefs.edit().putString("draft", draft.text.toString()).putString("pending_note", text).putString("pending_key", key).apply()
-        saving = true
+        val key = retryKey ?: pendingNotes().entries.firstOrNull { it.value == text }?.key ?: "draft-" + UUID.randomUUID()
+        submission = Submission(key, text)
+        renderPending()
         saveButton.isEnabled = false
         saveButton.setText(R.string.saving)
         saveStatus.visibility = View.GONE
         fun finished() {
-            saving = false
+            submission = null
+            renderPending()
             saveButton.setText(R.string.save_note)
             saveButton.isEnabled = draft.text.isNotBlank()
             saveButton.alpha = if (saveButton.isEnabled) 1f else 0.65f
             saveStatus.visibility = View.VISIBLE
         }
-        background({ services.repository.save(CaptureInput(Kind.NOTE, text, externalSourceKey = key)) }, { error ->
+        background({
+            // The journal entry survives independent edits. Only a successful repository result may clear it.
+            check(prefs.edit().putString(PENDING_PREFIX + key, text).commit()) { getString(R.string.draft_stage_failed) }
+            services.repository.save(CaptureInput(Kind.NOTE, text, externalSourceKey = key))
+        }, { error ->
             finished()
             saveStatus.setTextColor(ui.color(R.color.error_ink))
             saveStatus.text = getString(R.string.save_error, error.localizedMessage.orEmpty())
         }) {
             if (draft.text.toString() == text) draft.text.clear()
-            prefs.edit().putString("draft", draft.text.toString()).remove("pending_note").remove("pending_key").apply()
+            prefs.edit().putString("draft", draft.text.toString()).remove(PENDING_PREFIX + key).apply()
             finished()
             saveStatus.setTextColor(ui.color(R.color.forest))
             saveStatus.setText(R.string.saved)
@@ -316,11 +370,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun persistEditor() {
+        val edit = services.preferences.edit().putString("draft", draft.text.toString())
+        submission?.let { edit.putString(PENDING_PREFIX + it.key, it.text) }
+        edit.apply()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
-        services.preferences.edit().putString("draft", draft.text.toString()).apply()
+        persistEditor()
         outState.putString("page", currentPage.name)
         outState.putString("query", query.text.toString().take(256))
         outState.putBoolean("saving", saving)
+        outState.putString("saving_key", submission?.key)
         outState.putStringArrayList("export_ids", ArrayList(exportIds))
         importManifest?.let { outState.putString("model_manifest", Contract.encode(it)) }
         super.onSaveInstanceState(outState)
@@ -335,7 +396,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         handler.removeCallbacks(statusRefresh)
         handler.removeCallbacks(runSearch)
-        services.preferences.edit().putString("draft", draft.text.toString()).apply()
+        persistEditor()
         super.onPause()
     }
 
@@ -388,26 +449,35 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val version = ++readVersion
-        background({
-            val rows = services.repository.recordsForReview()
-            buildLocalInsight(rows, Instant.now(), ZoneId.systemDefault()) to previews(rows.take(4))
-        }, { error ->
+        val now = currentInstant()
+        val zone = ZoneId.systemDefault()
+        displayedOffset = zone.rules.getOffset(now)
+        displayedDate = now.atZone(zone).toLocalDate()
+        dateLabel.text = displayedDate?.format(DateTimeFormatter.ofPattern(getString(R.string.header_date), Locale.CHINA))
+        background({ previews(services.repository.recent(4)) }) { records ->
+            if (version == readVersion) showRows(homeRecords, records, "")
+        }
+        reviewJob?.cancel(true)
+        reviewJob = background({ services.weeklyReview.build(now, zone) }, { error ->
             if (version == readVersion) {
-                glance.text = getString(R.string.read_failed, error.localizedMessage.orEmpty())
+                updateGlance(getString(R.string.read_failed, error.localizedMessage.orEmpty()))
                 review.removeAllViews()
                 review.addView(ui.label(glance.text))
                 review.addView(ui.button(getString(R.string.retry)) { refresh() })
             }
-        }) { (insight, records) ->
+        }, executor = services.weeklyReads) { insight ->
             if (version != readVersion) return@background
-            glance.text = getString(R.string.week_glance_value, insight.total, insight.activeDays)
-            (glance.parent as View).contentDescription = "${getString(R.string.open_review)}，${glance.text}"
-            showRows(homeRecords, records, "")
+            updateGlance(getString(R.string.week_glance_value, insight.total, insight.activeDays))
             ReviewPanel(this, ui).render(review, insight, { selectPage(Page.TODAY, draft) }) { passage ->
                 recordCard(passage)
             }
         }
         searchLibrary()
+    }
+
+    private fun updateGlance(value: String) {
+        glance.text = value
+        (glance.parent as View).contentDescription = "${getString(R.string.open_review)}，$value"
     }
 
     private fun searchLibrary() {
@@ -725,9 +795,10 @@ class MainActivity : Activity() {
     private fun <T> background(
         work: () -> T,
         failure: (Exception) -> Unit = { toast(it.localizedMessage ?: getString(R.string.local_processing_failed)) },
+        executor: ExecutorService = services.io,
         success: (T) -> Unit,
-    ) {
-        services.io.execute {
+    ): Future<*> =
+        executor.submit {
             try {
                 val value = work()
                 runOnUiThread { if (!isDestroyed) success(value) }
@@ -735,11 +806,16 @@ class MainActivity : Activity() {
                 runOnUiThread { if (!isDestroyed) failure(error) }
             }
         }
+
+    override fun onDestroy() {
+        reviewJob?.cancel(true)
+        super.onDestroy()
     }
 
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
 
     private companion object {
+        const val PENDING_PREFIX = "submitted_note/"
         const val PICK_ATTACHMENT = 1
         const val EXPORT = 2
         const val PICK_MANIFEST = 3

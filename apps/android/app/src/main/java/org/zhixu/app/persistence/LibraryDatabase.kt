@@ -32,6 +32,9 @@ data class RecordVersionRow(val recordId: String, val localRevision: Long, val j
 @Entity(tableName = "assets", primaryKeys = ["recordId", "sha256", "filename"])
 data class AssetRow(val recordId: String, val sha256: String, val filename: String, val json: String)
 
+data class ReviewReference(val id: String, val occurredMillis: Long, val revision: Long, val versionRow: Long)
+data class ReviewBody(val reviewVersion: Long, val json: String)
+
 data class PreviewFilename(val recordId: String, val filename: String)
 
 @Entity(
@@ -101,6 +104,18 @@ interface RecordDao {
 
     @Query("SELECT * FROM records WHERE workspaceId = :workspace AND deleted = 0 ORDER BY occurredMillis DESC, id LIMIT :limit")
     fun recent(workspace: String, limit: Int): List<RecordRow>
+
+    // Capture immutable version row IDs in a single statement. Each following page can release its read lock.
+    @Query("""
+        SELECT r.id, r.occurredMillis, v.localRevision AS revision, v.rowid AS versionRow
+        FROM records r JOIN record_versions v ON v.recordId = r.id
+        WHERE r.workspaceId = :workspace AND r.deleted = 0 AND r.occurredMillis <= :throughMillis
+          AND v.localRevision = (SELECT MAX(localRevision) FROM record_versions WHERE recordId = r.id)
+    """)
+    fun reviewReferences(workspace: String, throughMillis: Long): List<ReviewReference>
+
+    @Query("SELECT rowid AS reviewVersion, json FROM record_versions WHERE rowid IN (:rows)")
+    fun reviewBodies(rows: List<Long>): List<ReviewBody>
 
     @Insert fun insert(value: RecordRow)
     @Update fun update(value: RecordRow)

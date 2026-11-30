@@ -117,4 +117,8 @@
     <string name="model_details">版本 %1$s\n大小 %2$d 字节\n许可证 %3$s</string>
     <string name="install_rejected">模型导入失败 · %1$s</string>
     <string name="evidence_range">%1$d–%2$s 毫秒  %3$s</string>
+    <string name="pending_drafts">待保存的草稿</string>
+    <string name="read_draft">查看全文</string>
+    <string name="retry_draft">重试这份草稿</string>
+    <string name="draft_stage_failed">草稿暂存失败，请保留此页后重试。</string>
 </resources>

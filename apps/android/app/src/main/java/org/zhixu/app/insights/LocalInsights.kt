@@ -37,7 +37,7 @@ private val stopWords = setOf(
 )
 private val spaces = Regex("[\\s\\p{Z}]+")
 
-private fun Record.passage(): Passage {
+internal fun Record.passage(): Passage {
     val text = body.replace(spaces, " ").trim()
     val excerpt = if (text.codePointCount(0, text.length) <= 160) text else {
         text.substring(0, text.offsetByCodePoints(0, 159)).trimEnd() + "…"
@@ -45,64 +45,96 @@ private fun Record.passage(): Passage {
     return Passage(recordId, kind, occurredAt, excerpt)
 }
 
-private data class Entry(val record: Record, val instant: Instant, val date: LocalDate)
+/** Shared streaming calculation for an in-memory collection and the Room projections. */
+internal class WeeklyAccumulator(val now: Instant, zoneId: ZoneId) {
+    // The desktop request carries one client offset for the whole calculation, including DST weeks.
+    private val offset = zoneId.rules.getOffset(now)
+    private val today = now.atOffset(offset).toLocalDate()
+    private val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    val start: Instant = monday.atStartOfDay(offset).toInstant()
+    val memoryCutoff: Instant = today.minusDays(7).atStartOfDay(offset).toInstant()
+    private val previousStart = monday.minusWeeks(1).atStartOfDay(offset).toInstant()
+    private val activeDates = mutableSetOf<LocalDate>()
+    private val kinds = Kind.entries.associateWith { 0 }.toMutableMap()
+    private val counts = mutableMapOf<String, Int>()
+    private data class Extract(val instant: Instant, val passage: Passage)
+    private val newest = compareByDescending<Extract> { it.instant }.thenByDescending { it.passage.recordId }
+    private val highlights = mutableListOf<Extract>()
+    private val memories = mutableListOf<Pair<Instant, String>>()
+    private var previousTotal = 0
+
+    fun addPastDate(at: Instant) {
+        activeDates.add(at.atOffset(offset).toLocalDate())
+        if (at >= previousStart) previousTotal++
+    }
+
+    fun addMemory(at: Instant, id: String) {
+        if (at <= memoryCutoff) memories.add(at to id)
+    }
+
+    fun addCurrent(at: Instant, record: Record) {
+        if (at > now) return
+        activeDates.add(at.atOffset(offset).toLocalDate())
+        kinds[record.kind] = kinds.getValue(record.kind) + 1
+        for (text in sequenceOf(record.body) + record.tags.asSequence()) {
+            for (match in terms.findAll(text)) {
+                if (match.range.last - match.range.first >= 32) continue
+                val word = match.value.lowercase(Locale.ROOT)
+                if (word !in stopWords) counts[word] = (counts[word] ?: 0) + 1
+            }
+        }
+        if (record.body.isNotBlank()) {
+            val last = highlights.lastOrNull()
+            if (highlights.size < 3 || last == null || at > last.instant ||
+                (at == last.instant && record.recordId > last.passage.recordId)) {
+                highlights.add(Extract(at, record.passage()))
+                highlights.sortWith(newest)
+                if (highlights.size > 3) highlights.removeAt(3)
+            }
+        }
+    }
+
+    fun finish(memoryFor: (String) -> Passage): LocalInsight {
+        val activeDays = activeDates.count { it >= monday }
+        var cursor = if (today in activeDates) today else today.minusDays(1)
+        var streak = 0
+        while (cursor in activeDates) {
+            streak++
+            cursor = cursor.minusDays(1)
+        }
+        val keywords = counts.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .take(8).map { Keyword(it.key, it.value) }
+        val memory = if (memories.isEmpty()) null else {
+            memories.sortWith(compareBy<Pair<Instant, String>> { it.first }.thenBy { it.second })
+            // Python date.toordinal() starts at 0001-01-01. The Unix epoch is day 719163.
+            val index = Math.floorMod(today.toEpochDay() + 719163, memories.size.toLong()).toInt()
+            memoryFor(memories[index].second)
+        }
+        val total = kinds.values.sum()
+        val prompt = when {
+            total == 0 -> "这一周还没有记录。先留下一句话，让回顾从真实的一笔开始。"
+            highlights.isEmpty() -> "选一条本周保存的记录，补记一句当时想留下它的原因。"
+            kinds[Kind.AUDIO] == 0 -> "试着用一段语音记录此刻，原件会先保存在本机。"
+            activeDays < 3 -> "挑一个反复出现的主题，再补一笔当下的判断。"
+            keywords.isNotEmpty() -> "从“${keywords.first().text}”开始，回看本周最值得继续的一条线索。"
+            else -> "从本周的一段原文开始，写下它为什么仍然重要。"
+        }
+        return LocalInsight(monday.atStartOfDay(offset), monday.plusWeeks(1).atStartOfDay(offset),
+            total, previousTotal, activeDays, streak, kinds.toMap(), keywords, highlights.map { it.passage }, memory, prompt)
+    }
+}
 
 fun buildLocalInsight(records: List<Record>, now: Instant, zoneId: ZoneId): LocalInsight {
-    val today = now.atZone(zoneId).toLocalDate()
-    val start = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    val previousStart = start.minusWeeks(1)
-    val newestFirst = compareByDescending<Entry> { it.instant }.thenByDescending { it.record.recordId }
-    val eligible = records.asSequence().filterNot { it.deleted }.map {
-        val instant = Instant.parse(it.occurredAt)
-        Entry(it, instant, instant.atZone(zoneId).toLocalDate())
-    }.filter { it.instant <= now }.sortedWith(newestFirst).toList()
-    val week = eligible.filter { it.date >= start }
-    val counts = week.groupingBy { it.record.kind }.eachCount()
-    val kinds = Kind.entries.associateWith { counts[it] ?: 0 }
-    val activeDays = week.map { it.date }.toSet().size
-    val dates = eligible.mapTo(mutableSetOf()) { it.date }
-    var cursor = if (today in dates) today else today.minusDays(1)
-    var streak = 0
-    while (cursor in dates) {
-        streak++
-        cursor = cursor.minusDays(1)
-    }
-    val keywords = week.asSequence().flatMap { entry ->
-        (sequenceOf(entry.record.body) + entry.record.tags.asSequence()).flatMap { text ->
-            terms.findAll(text).filter { it.range.last - it.range.first < 32 }.map { it.value.lowercase(Locale.ROOT) }
+    val summary = WeeklyAccumulator(now, zoneId)
+    for (record in records) {
+        if (record.deleted) continue
+        val at = Instant.parse(record.occurredAt)
+        if (at >= summary.start) {
+            summary.addCurrent(at, record)
+        } else {
+            summary.addPastDate(at)
+            if (record.body.isNotBlank()) summary.addMemory(at, record.recordId)
         }
-    }.filterNot { it in stopWords }.groupingBy { it }.eachCount().entries
-        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-        .take(8).map { Keyword(it.key, it.value) }
-    val cutoff = today.minusDays(7).atStartOfDay(zoneId).toInstant()
-    val memories = eligible.asReversed().filter { it.instant <= cutoff && it.record.body.isNotBlank() }
-    // Day 1 in the shared calendar is 0001-01-01. The Unix epoch is day 719163.
-    val ordinal = today.toEpochDay() + 719163
-    val memory = if (memories.isEmpty()) null else {
-        val index = Math.floorMod(ordinal, memories.size.toLong()).toInt()
-        memories[index].record.passage()
     }
-    val highlights = week.asSequence().map { it.record }.filter { it.body.isNotBlank() }
-        .take(3).map { it.passage() }.toList()
-    val prompt = when {
-        week.isEmpty() -> "这一周还没有记录。先留下一句话，让回顾从真实的一笔开始。"
-        highlights.isEmpty() -> "选一条本周保存的记录，补记一句当时想留下它的原因。"
-        kinds[Kind.AUDIO] == 0 -> "试着用一段语音记录此刻，原件会先保存在本机。"
-        activeDays < 3 -> "挑一个反复出现的主题，再补一笔当下的判断。"
-        keywords.isNotEmpty() -> "从“${keywords.first().text}”开始，回看本周最值得继续的一条线索。"
-        else -> "从本周的一段原文开始，写下它为什么仍然重要。"
-    }
-    return LocalInsight(
-        weekStart = start.atStartOfDay(zoneId),
-        weekEnd = start.plusWeeks(1).atStartOfDay(zoneId),
-        total = week.size,
-        previousTotal = eligible.count { it.date >= previousStart && it.date < start },
-        activeDays = activeDays,
-        streakDays = streak,
-        kinds = kinds,
-        keywords = keywords,
-        highlights = highlights,
-        memory = memory,
-        prompt = prompt,
-    )
+    return summary.finish { id -> records.first { it.recordId == id }.passage() }
 }

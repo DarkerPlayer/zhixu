@@ -16,6 +16,7 @@ import org.zhixu.app.persistence.AssetFiles
 import org.zhixu.app.persistence.AttachmentInput
 import org.zhixu.app.persistence.CaptureInput
 import org.zhixu.app.persistence.LibraryDatabase
+import org.zhixu.app.persistence.WeeklyReviewStore
 import org.zhixu.app.persistence.OfflineRepository
 import org.zhixu.app.persistence.ProcessingRequest
 import org.zhixu.app.domain.Kind
@@ -36,11 +37,15 @@ internal val Context.services: AppServices
 
 class AppServices(private val context: Context) {
     val io = Executors.newSingleThreadExecutor()
+    internal val weeklyReads = Executors.newSingleThreadExecutor()
     val inference = Executors.newSingleThreadExecutor()
     val preferences = context.getSharedPreferences("workspace", Context.MODE_PRIVATE)
     private val database = Room.databaseBuilder(context, LibraryDatabase::class.java, "zhixu.db").build()
     val assets = AssetFiles(File(context.filesDir, "originals"))
-    val repository = OfflineRepository(database, assets, identifier("workspace"), identifier("device"))
+    private val workspaceId = identifier("workspace")
+    val repository = OfflineRepository(database, assets, workspaceId, identifier("device"))
+    internal val weeklyReview = WeeklyReviewStore(database, workspaceId,
+        context.getSharedPreferences("review-metadata-$workspaceId", Context.MODE_PRIVATE))
     val queue = ProcessingQueue(database)
     val models = ModelManager(File(context.noBackupFilesDir, "model-artifacts"))
     val journal = RecordingJournal(File(context.filesDir, "recordings"))

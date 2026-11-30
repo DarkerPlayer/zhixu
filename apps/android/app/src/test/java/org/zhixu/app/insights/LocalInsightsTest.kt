@@ -47,6 +47,16 @@ class LocalInsightsTest {
         assertNull(result.memory)
     }
 
+    @Test fun newYorkFallBackUsesTheCurrentOffsetForTheEntireWeek() {
+        val old = record(1, "2026-10-25T04:30:00Z", "上周原文")
+        val sunday = record(2, "2026-10-26T04:30:00Z", "周日")
+        val insight = buildLocalInsight(listOf(old, sunday), Instant.parse("2026-11-01T12:00:00Z"), ZoneId.of("America/New_York"))
+        assertEquals(Instant.parse("2026-10-26T05:00:00Z"), insight.weekStart.toInstant())
+        assertEquals(0, insight.total)
+        assertEquals(2, insight.previousTotal)
+        assertEquals(old.recordId, insight.memory?.recordId)
+    }
+
     @Test fun mondayContinuesSundayStreak() {
         val rows = listOf(record(1, "2026-11-29T05:00:00Z"), record(2, "2026-11-30T05:00:00Z"))
         val result = buildLocalInsight(rows, now, zone)

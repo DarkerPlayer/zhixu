@@ -1,5 +1,8 @@
 package org.zhixu.app.persistence
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import java.time.ZoneOffset
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
@@ -23,7 +26,41 @@ class OfflineRepositoryTest {
         TestLibrary(folder.root).open().use { library ->
             repeat(51) { library.repository.save(CaptureInput(Kind.NOTE, "合成资料 $it")) }
             assertEquals(50, library.repository.recent().size)
-            assertEquals(51, library.repository.recordsForReview().size)
+            val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("full-week", 0)
+            val store = WeeklyReviewStore(library.database, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", prefs)
+            assertEquals(51, store.build(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC).total)
+        }
+    }
+
+    @Test fun warmReviewReadsOnlyThisWeekAndOneSelectedHistoricalBody() {
+        val reads = mutableListOf<Int>()
+        val local = TestLibrary(folder.root) { sql, args ->
+            if ("reviewVersion" in sql) reads.add(args)
+        }
+        val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("review-test", 0)
+        val now = Instant.parse("2026-11-30T10:00:00Z")
+        lateinit var memoryId: String
+        local.open().use { library ->
+            repeat(61) {
+                library.repository.save(CaptureInput(Kind.NOTE, "旧资料 $it", occurredAt = now.minusSeconds((10L + it) * 86400)))
+            }
+            library.repository.save(CaptureInput(Kind.NOTE, "本周正文"))
+            val store = WeeklyReviewStore(library.database, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", prefs)
+            val insight = store.build(now, ZoneOffset.UTC)
+            assertEquals(1, insight.total)
+            memoryId = requireNotNull(insight.memory).recordId
+            assertTrue(reads.isNotEmpty())
+            assertTrue(reads.all { it in 1..16 })
+        }
+        local.open().use { library ->
+            reads.clear()
+            val store = WeeklyReviewStore(library.database, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", prefs)
+            assertEquals(memoryId, store.build(now, ZoneOffset.UTC).memory?.recordId)
+            assertEquals(2, reads.sum())
+            library.repository.update(memoryId, 1, "", emptyList())
+            reads.clear()
+            assertNotEquals(memoryId, store.build(now, ZoneOffset.UTC).memory?.recordId)
+            assertEquals(3, reads.sum())
         }
     }
 
